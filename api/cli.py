@@ -15,25 +15,21 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from fix.reconcile import describe, reconcile
 from fix.redact import redact_persona
-from fpr import catalog, egress, geo as geodata, net, vpn
+from fpr import assets, catalog, egress, geo as geodata, net, vpn
 from fpr.fingerprint import entropy_bits, gen, mean_distance
 from fpr.socks import Socks5Relay, SocksRelayError
 from models import store, workspace as workspace_store
 from verify.fingerprintjs_vX import fingerprint
 from verify.score import score as acceptance
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_EXTENSION_DIR = ROOT / "extension"
-
-
 def extension_dir() -> Path:
-    """Extension directory.
+    """Writable extension directory, resolved by :mod:`fpr.assets`.
 
     Overridable with ``FPSPOOF_EXTENSION`` so tests cannot clobber the
-    mirror inside the working tree.
+    mirror inside the working tree.  Installed packages resolve to a
+    user-owned copy under ``FPSPOOF_HOME``.
     """
-    override = os.environ.get("FPSPOOF_EXTENSION")
-    return Path(override).expanduser() if override else DEFAULT_EXTENSION_DIR
+    return assets.extension_dir()
 
 
 # --------------------------------------------------------------------------

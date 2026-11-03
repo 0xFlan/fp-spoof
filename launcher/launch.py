@@ -24,13 +24,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from fix.redact import redact_persona
-from fpr import net
+from fpr import assets, net
 from fpr.socks import Socks5Relay, SocksRelayError
 from fpr.tlsbridge import TlsBridge, TlsBridgeError
 from launcher.cdp import CDPError, PipeCDP
-
-ROOT = Path(__file__).resolve().parents[1]
-PATCH_JS = ROOT / "extension" / "src" / "patch.js"
 
 CHROME_CANDIDATES = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -71,12 +68,14 @@ def chrome_path() -> Optional[str]:
 
 def patch_source(persona: Dict[str, Any]) -> str:
     """Persona prelude + the shared patch script, ready to inject."""
-    if not PATCH_JS.exists():
-        raise LaunchError("missing injection script: %s" % PATCH_JS)
+    try:
+        patch = assets.patch_file()
+    except assets.AssetError as exc:
+        raise LaunchError(str(exc)) from exc
     # ``patch.js`` runs in the page's MAIN world. The network credentials are
     # applied by the extension worker / browser flags, never exposed to a page.
     payload = json.dumps(redact_persona(persona), default=str, sort_keys=True)
-    return "window.__FPS_PERSONA__ = %s;\n%s" % (payload, PATCH_JS.read_text(encoding="utf-8"))
+    return "window.__FPS_PERSONA__ = %s;\n%s" % (payload, patch.read_text(encoding="utf-8"))
 
 
 def user_agent_metadata(persona: Dict[str, Any]) -> Dict[str, Any]:

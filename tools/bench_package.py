@@ -8,12 +8,16 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP = {".git", ".venv", "artifacts", "__pycache__", ".pytest_cache", "node_modules"}
+SKIP = {
+    ".git", ".venv", "artifacts", "__pycache__", ".pytest_cache",
+    "node_modules", "build", "dist", "fp_spoof.egg-info",
+    ".ruff_cache", ".mypy_cache", ".tox", "htmlcov",
+}
 
 
 def files(base):
     for path in base.rglob("*"):
-        if any(part in SKIP for part in path.parts):
+        if any(part in SKIP or part.endswith(".egg-info") for part in path.parts):
             continue
         if path.is_file():
             yield path

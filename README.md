@@ -78,13 +78,47 @@ The project has no runtime Python dependencies. The test suite needs `pytest`.
 
 ## 3. Install
 
+The wheel and sdist contain the catalog, location table, and the complete
+extension. Choose one of these supported paths.
+
+### 3.1 Install from the repository
+
 ```bash
 cd fp-spoof
-uv venv && source .venv/bin/activate    # or: python3 -m venv .venv
-uv pip install -e ".[dev]"              # or: pip install -e ".[dev]"
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
 ```
 
 This installs the `fps` command. Run `fps --help` to see every command.
+The UI council decision, conflict record, and control-by-control map are in
+[`docs/UI-COUNCIL.md`](docs/UI-COUNCIL.md).
+Installed-command assets live under `<environment>/share/fp-spoof`. The first
+installed command copies the extension into `$FPSPOOF_HOME/extension`
+(`~/.fp-spoof/extension` by default) because the generated persona mirror must
+be writable.
+
+### 3.2 Install a built wheel or sdist
+
+From the directory containing the artifact:
+
+```bash
+python -m pip install fp_spoof-0.4.0-py3-none-any.whl
+# or
+python -m pip install fp_spoof-0.4.0.tar.gz
+```
+
+Both artifacts include the runtime assets. The source tree is not needed after
+the install completes.
+
+### 3.3 Editable development install
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+An editable install keeps the repository's `extension/` directory as the
+writable workspace. That is the same layout developers and the test suite use.
 
 ## 4. Quick start
 
@@ -120,7 +154,8 @@ The extension is the everyday option. It works in your normal browser profile.
 2. Open `chrome://extensions`.
 3. Turn on **Developer mode**.
 4. Click **Load unpacked**.
-5. Select the `extension/` folder.
+5. Select the folder printed by `fps extension` (source checkout: `extension/`;
+   installed: `$FPSPOOF_HOME/extension`).
 6. Click the toolbar icon.
 7. Pick a persona.
 8. Turn the switch on.
@@ -386,7 +421,9 @@ There were no skips.
 | Extension, edge-linux-0000 | `fps verify --extension --name edge-linux-0000` | **30/30** |
 | Live export, import, re-export | `python tools/live_roundtrip.py` | **0 field differences** |
 | Popup to launcher, all routes | `python tools/gui_roundtrip.py` | **31/31**, HTTP proxy, SOCKS5, and direct routes observed |
-| Full suite, clean store | `pytest -q` | **216 passed**, no skips |
+| Full suite, clean store | `pytest -q` | **220 passed**, no skips |
+| Wheel in a fresh venv | `pip install` wheel; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
+| Sdist in a fresh venv | `pip install` sdist; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
 | Headful, launcher | `fps verify --headful` | **31/31** |
 | Safari / macOS and iOS | `fps verify --browser safari --platform mac` / `ios` | **29/29** each |
 
@@ -739,7 +776,7 @@ Package size, measured with `python tools/bench_package.py`:
 
 ```
 extension                157.1 KB raw   46.3 KB gzip   19 files
-repository total         654.8 KB raw   238.7 KB gzip  96 files
+repository total         645.7 KB raw   205.8 KB gzip  93 files
 persona mirror           10.6 KB (2% of the total), 8 personas
 ```
 
@@ -747,6 +784,11 @@ The mirror holds the eight personas written by `fps gen --all`. It grows when
 you store more personas. `tools/slim_extension.py` removes indentation and blank
 lines from the shipped scripts. It does not remove any control; the capability
 audit still reports zero missing IDs.
+
+A clean-tree wheel and sdist are audited with
+`python tools/check_dist.py --write`. Exact artifact sizes and SHA-256 digests
+are recorded in [`DIST_ARTIFACTS.md`](DIST_ARTIFACTS.md). That record is excluded
+from the distributions, so updating it cannot invalidate its own hashes.
 
 The project bundles no dependencies. The launcher speaks CDP over a pipe, and
 the extension uses plain ES modules.
@@ -801,6 +843,11 @@ tests/        pytest suite
 The database is at `$FPSPOOF_HOME/pools/profiles.db`. The default home is
 `~/.fp-spoof`. Set `FPSPOOF_DB` to use a different database file.
 
+An installed wheel or sdist reads `data/browsers.json`, `data/geo.json`, and
+its extension template from `<prefix>/share/fp-spoof`. The first command that
+needs the extension copies the template into `$FPSPOOF_HOME/extension`; later
+`fps gen` runs update that user-owned copy, not the installed package tree.
+
 ## 16. Tests
 
 ```bash
@@ -814,6 +861,7 @@ The suite covers:
 - location coherence and proxy validation;
 - store idempotency;
 - the CLI end to end;
+- wheel and sdist asset sets, plus the installed-layout resolver;
 - extension assets, including `node --check` on every script;
 - a Node harness for `schema.js` and the workspace module;
 - workspace merge/replace round-trips and malformed/future-version rejection;

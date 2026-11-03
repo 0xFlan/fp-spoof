@@ -1,0 +1,12 @@
+include README.md
+include LICENSE
+include CHANGELOG.md
+recursive-include docs *.md
+global-exclude DIST_ARTIFACTS.md
+include data/*.json
+recursive-include extension *
+prune extension/data
+global-exclude *.py[cod]
+global-exclude __pycache__
+global-exclude .DS_Store
+global-exclude Thumbs.db

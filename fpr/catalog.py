@@ -15,6 +15,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from fpr import assets
+
 BASE = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = BASE / "data" / "browsers.json"
 
@@ -28,15 +30,17 @@ def data_path() -> Path:
     override = os.environ.get("FPSPOOF_DATA")
     if override:
         return Path(override).expanduser()
-    return DEFAULT_DATA
+    return assets.data_file("browsers.json")
 
 
 @lru_cache(maxsize=1)
 def load() -> Dict[str, Any]:
-    path = data_path()
     try:
+        path = data_path()
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
+    except assets.AssetError as exc:
+        raise CatalogError(str(exc)) from exc
     except OSError as exc:
         raise CatalogError("cannot read persona catalog at %s: %s" % (path, exc)) from exc
     except ValueError as exc:

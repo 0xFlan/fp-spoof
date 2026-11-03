@@ -37,6 +37,13 @@
   byte parity.
 - Added release, workspace, redaction, scanner, and editor regression tests.
 - Made `fps verify --json` emit valid JSON with no progress text, and covered both the launcher and extension paths with regressions.
+- Packaged the browser catalog, location table, and complete extension into the
+  wheel and sdist; installed commands resolve them from `<prefix>/share/fp-spoof`
+  and seed a writable extension copy under `FPSPOOF_HOME`. Added archive asset
+  audits and fresh-venv install coverage.
+- Added the three-reviewer UI council decision, conflict record, and verified
+  control-by-control GUI map in `docs/UI-COUNCIL.md`, including honest IP,
+  WebRTC, TLS/JA3, font, and HTTP/2 limits.
 - Security audit: owner-only database/workspace permissions, text-only popup
   rendering for imported personas, case-insensitive and username-only
   credential redaction, authenticated SOCKS5 TLS-bridge relay, and removal of

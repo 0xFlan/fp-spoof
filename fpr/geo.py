@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fpr import catalog
+from fpr import assets, catalog
 
 DEFAULT_TOLERANCE_KM = 250.0
 
@@ -27,15 +27,17 @@ class GeoError(RuntimeError):
 
 def data_path() -> Path:
     override = os.environ.get("FPSPOOF_GEO")
-    return Path(override).expanduser() if override else catalog.BASE / "data" / "geo.json"
+    return Path(override).expanduser() if override else assets.data_file("geo.json")
 
 
 @lru_cache(maxsize=1)
 def load() -> Dict[str, Any]:
-    path = data_path()
     try:
+        path = data_path()
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
+    except assets.AssetError as exc:
+        raise GeoError(str(exc)) from exc
     except OSError as exc:
         raise GeoError("cannot read location table at %s: %s" % (path, exc)) from exc
     except ValueError as exc:

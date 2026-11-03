@@ -37,6 +37,8 @@ def main() -> int:
     zip_name = "fp-spoof-extension-%s.zip" % __import__("json").loads(report)["version"]
     run("artifact secret scan", [sys.executable, "tools/secret_scan.py",
                                  str(ROOT / "dist" / zip_name)])
+    run("python distributions", [sys.executable, "-m", "build", "--no-isolation"])
+    run("distribution asset audit", [sys.executable, "tools/check_dist.py", "--write"])
     print("CI passed")
     return 0
 
