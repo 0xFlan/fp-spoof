@@ -19,6 +19,14 @@ from models.profile import constraint
 ARCH_ALIASES = {"x86_64", "amd64", "x64", "arm64", "aarch64"}
 
 
+def _int(value: Any) -> Any:
+    """Best-effort integer conversion for untrusted stored/imported data."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _normalise(profile: Any) -> Dict[str, Any]:
     if profile is None:
         return {}
@@ -92,10 +100,11 @@ def reconcile(profile: Any) -> List[str]:
         errors.add("plugins-mismatch")
 
     expected_touch = 5 if platform == "ios" else 0
-    touch = data.get("maxTouchPoints", data.get("touchPoints"))
-    if touch is None:
+    touch_raw = data.get("maxTouchPoints", data.get("touchPoints"))
+    touch = _int(touch_raw)
+    if touch_raw is None:
         errors.add("touchpoints-missing")
-    elif int(touch) != expected_touch:
+    elif touch is None or touch != expected_touch:
         errors.add("touchpoints-mismatch")
 
     # --- hardware ---------------------------------------------------------
@@ -106,13 +115,16 @@ def reconcile(profile: Any) -> List[str]:
     else:
         if memory is None:
             errors.add("memory-missing")
-        elif int(memory) not in (os_spec.get("mem") or []):
-            errors.add("memory-out-of-range")
+        else:
+            parsed_memory = _int(memory)
+            if parsed_memory is None or parsed_memory not in (os_spec.get("mem") or []):
+                errors.add("memory-out-of-range")
 
-    cores = data.get("hardwareConcurrency")
+    cores = _int(data.get("hardwareConcurrency"))
     if cores is None:
-        errors.add("cores-missing")
-    elif int(cores) not in (os_spec.get("conc") or []):
+        errors.add("cores-missing" if data.get("hardwareConcurrency") is None
+                   else "cores-out-of-range")
+    elif cores not in (os_spec.get("conc") or []):
         errors.add("cores-out-of-range")
 
     # --- screen -----------------------------------------------------------
@@ -131,9 +143,13 @@ def reconcile(profile: Any) -> List[str]:
             errors.add("screen-incoherent")
 
     avail_x, avail_y = data.get("availX"), data.get("availY")
-    if width is not None and avail_x is not None and int(avail_x) > int(width):
+    width_int = _int(width)
+    height_int = _int(height)
+    avail_x_int = _int(avail_x)
+    avail_y_int = _int(avail_y)
+    if width_int is not None and avail_x_int is not None and avail_x_int > width_int:
         errors.add("avail-exceeds-screen")
-    if height is not None and avail_y is not None and int(avail_y) > int(height):
+    if height_int is not None and avail_y_int is not None and avail_y_int > height_int:
         errors.add("avail-exceeds-screen")
 
     if dpr is None:
@@ -178,10 +194,10 @@ def reconcile(profile: Any) -> List[str]:
             errors.add("webgl-implausible")
 
     # --- OS version -------------------------------------------------------
-    zone = data.get("zone")
-    if zone is None:
+    zone = _int(data.get("zone"))
+    if data.get("zone") is None:
         errors.add("zone-missing")
-    elif int(zone) not in (os_spec.get("zone") or []):
+    elif zone is None or zone not in (os_spec.get("zone") or []):
         errors.add("zone-out-of-range")
 
     return sorted(errors)

@@ -123,6 +123,39 @@ def test_launcher_sends_traffic_through_a_real_socks5_listener():
 
 
 @pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser installed")
+def test_the_launcher_authenticates_a_socks5_upstream_through_a_local_relay():
+    origin = Origin()
+    with Socks5Listener(
+        ("127.0.0.1", origin.port), username="alice", password="s3cret"
+    ) as socks:
+        persona = socks_persona(socks.port)
+        persona["proxy"]["username"] = "alice"
+        persona["proxy"]["password"] = "s3cret"
+        session = launch(
+            persona,
+            url="http://%s:%d/" % (HOST, origin.port),
+            headless=True,
+            proxy=persona["proxy"],
+        )
+        try:
+            served = session.evaluate("window.__SOCKS_SERVED__ || null")
+            relay_port = session.relay.port if session.relay else None
+        finally:
+            session.close()
+        time.sleep(0.4)
+    try:
+        assert served == "yes", "the page did not come back through authenticated SOCKS5"
+        assert relay_port is not None, "the launcher did not start its loopback relay"
+        page = [entry for entry in origin.requests if entry["path"] == "/"]
+        assert page, "the origin never received the page request: %s" % origin.requests
+        assert page[0]["ua"] == persona["ua"], page[0]
+        assert socks.connections, "the upstream listener saw no CONNECT"
+        assert socks.connections[0]["auth"] == {"username": "alice", "ok": True}
+    finally:
+        origin.close()
+
+
+@pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser installed")
 def test_the_extension_applies_a_socks5_route_through_chrome_proxy():
     origin = Origin()
     with Socks5Listener(("127.0.0.1", origin.port)) as socks:
@@ -144,9 +177,23 @@ def test_the_extension_applies_a_socks5_route_through_chrome_proxy():
                         and observed.get("webrtc") == "disable_non_proxied_udp"):
                     break
                 time.sleep(0.4)
+            # The worker's own startup sync reads this override. Before the
+            # launcher persisted it, that sync replaced the SOCKS route with
+            # the baked persona's direct route.
+            stored = session.evaluate_extension(
+                "chrome.storage.local.get('overrides')"
+                ".then((result) => result.overrides || {})"
+            )
+            assert stored[persona["name"]]["proxy"]["mode"] == "fixed_servers", stored
+            assert stored[persona["name"]]["proxy"]["scheme"] == "socks5", stored
             before_origin = len(origin.requests)
-            session.goto("http://%s:%d/" % (HOST, origin.port))
-            served = session.evaluate("window.__SOCKS_SERVED__ || null")
+            served = None
+            for _ in range(3):
+                session.goto("http://%s:%d/" % (HOST, origin.port))
+                served = session.evaluate("window.__SOCKS_SERVED__ || null")
+                if served == "yes":
+                    break
+                time.sleep(0.4)
         finally:
             session.close()
         time.sleep(0.4)

@@ -1,6 +1,7 @@
 """Extension and injection-script asset tests."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -103,6 +104,14 @@ def test_popup_offers_a_whole_identity_roll_and_a_route_to_network():
     assert "#network" in popup
 
 
+def test_popup_renders_untrusted_persona_values_as_text():
+    """Imported persona fields must never become an HTML sink."""
+    popup = (EXTENSION / "src" / "popup.js").read_text()
+    assert "summary.innerHTML = rows" not in popup
+    assert "appendSummaryRow" in popup
+    assert "val.textContent = String(value)" in popup
+
+
 def test_pages_load_module_scripts_and_no_inline_handlers():
     for relative in ("src/popup.html", "src/options.html"):
         html = (EXTENSION / relative).read_text()
@@ -123,10 +132,32 @@ def test_manifest_can_apply_a_proxy_and_block_webrtc_leaks():
     manifest = json.loads((EXTENSION / "manifest.json").read_text())
     assert "proxy" in manifest["permissions"]
     assert "privacy" in manifest["permissions"]
+    assert "webRequest" in manifest["permissions"]
+
+
+def test_every_manifest_permission_is_justified_in_the_readme():
+    manifest = json.loads((EXTENSION / "manifest.json").read_text())
+    readme = (REPO / "README.md").read_text()
+    for permission in manifest["permissions"] + manifest.get("optional_permissions", []):
+        assert permission in readme, permission
+
+
+def test_extension_runtime_reads_only_packaged_resources():
+    """The popup and worker are local extension pages, not a localhost client."""
+    for relative in ("src/popup.js", "src/options.js", "src/background.js"):
+        source = (EXTENSION / relative).read_text()
+        assert "new WebSocket" not in source, relative
+        assert "EventSource" not in source, relative
+        assert "createServer" not in source, relative
+        for call in re.findall(r"fetch\(([^)]*)\)", source):
+            assert "chrome.runtime.getURL" in call or "../data/vpn.json" in call, \
+                "%s fetches a non-packaged resource: %s" % (relative, call)
 
 
 def test_background_delegates_proxy_work_to_the_executed_module():
     background = (EXTENSION / "src" / "background.js").read_text()
+    assert "redactPersona" in background
+    assert "args: [pagePersona]" in background
     network = (EXTENSION / "src" / "network.js").read_text()
     assert "from './network.js'" in background
     assert "self.__FPS_APPLY_NETWORK__ = async (api, persona)" in background
@@ -220,7 +251,7 @@ def test_ip_is_shown_as_a_limit_not_a_setting():
 HARNESS = r"""import {
   derived, mergePersona, diffPersona, check, summarise, effectiveActive,
   rerollCandidates, nextInCycle, rotateSeeds, geoProblems, normaliseProxy,
-  quickProxy, ipSummary, IP_NOTE, nextIdentity
+  parseProxyUrl, quickProxy, ipSummary, IP_NOTE, nextIdentity
 } from './schema.mjs';
 
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
@@ -232,7 +263,10 @@ const base = {
   touchPoints: 0, maxTouchPoints: 0,
   languagesZ: ['en-US', 'en'], timezone: 'America/New_York',
   ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  platformKey: 'Win32',
+  webglVendor: 'Google Inc. (NVIDIA)',
   webglRenderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+  plugins: ['PDF Viewer'],
   canvasSeed: 11, audioSeed: 22
 };
 
@@ -247,6 +281,9 @@ assert(effectiveActive({ active: null }, { default: null, personas: { z: base } 
 assert(effectiveActive({}, { personas: {} }) === null, 'an empty mirror has no effective device');
 
 assert(summarise(check(base)).level === 'ok', 'a generated Windows persona must be coherent');
+assert(check({}).some((p) => p.field === 'browser'), 'an empty import must be rejected');
+assert(check({ ...base, screenX: null }).some((p) => p.field === 'screenX'),
+  'a missing required field must be rejected');
 assert(derived(base).availY === 1040, 'avail height must reserve the Windows chrome bar');
 
 const merged = mergePersona(base, { deviceMemory: 16, languagesZ: ['de-DE', 'de'] });
@@ -272,6 +309,14 @@ assert(mismatch.some((p) => p.level === 'warn' && p.field === 'languages'), 'a t
 const personas = { a: base, b: { ...base }, c: { ...base, platform: 'ios' } };
 const pinned = rerollCandidates(personas, 'a', ['platform']);
 assert(!pinned.includes('c'), 'a pinned OS must exclude other platforms');
+const pinnedScreen = rerollCandidates({
+  a: base,
+  b: { ...base, screenX: 2560 },
+  c: { ...base }
+}, 'a', ['screen']);
+assert(pinnedScreen.join(',') === 'a,c', 'a pinned screen must exclude other screens');
+const pinnedNoise = rerollCandidates({ a: base, b: { ...base, canvasSeed: 99 } }, 'a', ['noise']);
+assert(pinnedNoise.join(',') === 'a', 'a pinned noise seed must exclude other noise');
 assert(nextInCycle(['a', 'b'], 'a') === 'b', 'the cycle must advance');
 assert(nextInCycle(['a', 'b'], 'b') === 'a', 'the cycle must wrap');
 const rotated = rotateSeeds(base, 42);
@@ -292,6 +337,12 @@ const rejected = normaliseProxy({ scheme: 'gopher', host: '', port: 0 });
 assert(rejected.error && rejected.proxy === null, 'an impossible proxy must be rejected');
 const accepted = normaliseProxy({ scheme: 'SOCKS5', host: '127.0.0.1', port: 1080 });
 assert(accepted.proxy.scheme === 'socks5' && accepted.proxy.port === 1080, 'a valid proxy must normalise');
+const malformedAuth = parseProxyUrl('http://alice:%E0%A4%A@127.0.0.1:8080');
+assert(malformedAuth.error && malformedAuth.proxy === null,
+  'a malformed percent escape must be an error, not an exception');
+const parsedUrl = parseProxyUrl('socks5://alice:s3cret@127.0.0.1:1080');
+assert(parsedUrl.proxy.username === 'alice' && parsedUrl.proxy.password === 's3cret',
+  'valid credentials must decode from a provider URL');
 assert(ipSummary({ ...base, proxy: accepted.proxy }).includes('socks5://127.0.0.1:1080'),
   'the IP row must name the proxy');
 // The quick panel has no scheme field: editing the same endpoint keeps its

@@ -8,8 +8,11 @@ personas in a local database. It can apply a persona in two ways:
 - with a launcher that starts a clean browser and applies the persona through
   the DevTools Protocol.
 
-The tool runs offline. It makes no network calls, needs no account, and sends no
-telemetry.
+**Release:** 0.4.0
+
+The generator and extension package no telemetry and make no network calls of
+their own. `fps egress` is an opt-in request to a third-party IP service, and
+`fps launch` opens the URL you choose. No account is required.
 
 This README follows the plain-language principles of ISO 24495-1: make the
 information relevant, findable, understandable, and usable.
@@ -56,9 +59,11 @@ fp-spoof changes two layers:
 - **HTTP request headers**, such as `User-Agent`, `Accept-Language`, and
   `sec-ch-ua`.
 
-fp-spoof does **not** change TLS. A TLS ClientHello is created below the
-extension boundary. Changing it needs a modified Chromium build. Section 12
-explains this limit.
+By default, fp-spoof does **not** change TLS. A TLS ClientHello is created below
+the extension boundary. The launcher has an optional local uTLS bridge
+(`fps launch --tls`) for changing it through `ja3proxy`; the extension and a
+plain `fps launch` leave TLS alone. Section 11.3 explains the bridge and its
+limits.
 
 ## 2. What you need
 
@@ -126,6 +131,30 @@ reads the persona list from `personas.json`, not from the network.
 The extension injects `src/patch.js` into every page. It also rewrites
 `User-Agent` and `sec-ch-ua*` request headers with `declarativeNetRequest`.
 
+#### Permissions
+
+Every manifest permission is listed here with its purpose. Proxy, privacy and
+WebRequest access stay required: the launcher reads the applied route and
+authentication state directly from the service worker, and optional permissions
+would leave those APIs undefined until a user gesture that the launcher cannot
+provide. The alternative was functional drift between the UI and verification
+path, so the permissions remain explicit.
+
+| Permission | Why it exists |
+| --- | --- |
+| `storage` | Stores the active persona, overrides, pins, imports, workspace state and UI settings in the browser profile. |
+| `scripting` | Injects the persona patch into the active tab and chrome-extension self-check pages. |
+| `tabs` | Finds the active tab for **Apply to this tab** and reports how many open tabs need a reload. |
+| `webNavigation` | Re-applies the persona after a top-level navigation. |
+| `declarativeNetRequest` | Rewrites `User-Agent`, `Accept-Language` and client-hint request headers. |
+| `proxy` | Applies the selected route with Chrome's proxy API. |
+| `privacy` | Applies the WebRTC non-proxied-UDP policy when a proxy is active. |
+| `webRequest` | Supplies HTTP proxy credentials through `onAuthRequired`; credentials stay in extension storage. |
+
+The extension also declares `<all_urls>` host access because a persona must be
+available on whatever site the user visits. It makes no network requests of its
+own; all runtime fetches are packaged extension files.
+
 `fps gen` also writes `src/persona.js`. A content script runs that file and then
 `patch.js` in the page's main world at `document_start`. The values are in place
 before the page runs its first script. No storage round trip is needed, so there
@@ -148,8 +177,11 @@ The **Location & network** panel also sets the route:
 - **Proxy server** uses the scheme, host, and port you enter. Choose `http`,
   `https`, `socks4`, or `socks5`. If the address stays the same, its bypass list
   and HTTP credentials stay. A new address does not inherit the old credentials.
-  Chrome cannot authenticate to a SOCKS proxy, so choosing `socks4` or `socks5`
-  drops the username and password. The option says *no auth*.
+  Chrome cannot authenticate to a SOCKS proxy. Choosing `socks4` or `socks5`
+  drops the username and password in the popup. For authenticated SOCKS5, store
+  the provider URL on the persona with `fps proxy`, then run `fps relay NAME`
+  for the extension or `fps launch NAME` for the launcher. Both use a loopback
+  relay that performs the upstream authentication.
 
 Below the route controls are four shuffle buttons: **Screen**, **CPU**, **GPU**,
 and **Noise**. Each one changes only its own group. A pinned group refuses to
@@ -169,11 +201,18 @@ The advanced page edits one field at a time:
 - canvas and audio seeds;
 - pins.
 
-A sticky section bar moves between cards. Each card has its own **Pin** button.
-The **Randomize** card can shuffle all fields or one group: **Screen**, **CPU**,
-**GPU**, or **Noise**. A shuffle copies values from another generated device on
-the same operating system. It skips pinned groups. Shuffles are not saved until
-you click **Save**.
+A section picker at the top jumps to any card and opens the group that contains
+it. **Identity**, **Locale & location**, **Coherence** and **Network** stay
+visible; **Device details**, **Randomize & pins**, and **Profiles & applied**
+start collapsed. Each card has its own **Pin** button. The **Randomize** card can
+shuffle all fields or one group: **Screen**, **CPU**, **GPU**, or **Noise**. A
+shuffle copies values from another generated device on the same operating
+system. It skips pinned groups. Shuffles are not saved until you click **Save**.
+
+While you edit, **Unsaved changes** appears in the toolbar. **Undo** and
+**Redo** step through field edits and shuffles; **Discard** restores the saved
+persona. Switching devices or leaving the page with pending edits asks before
+discarding them.
 
 ### 5.4 Pins and rerolls
 
@@ -238,6 +277,20 @@ The extension stores your edits as a small patch in `chrome.storage.local`. The
 patch sits on top of the generated persona. When you run `fps gen` again, your
 edits still apply. **Reset this device** removes the patch.
 
+**Workspace JSON** exports personas, imported personas, overrides, pins, the
+active selection and settings in one versioned, credential-free file. Import
+offers **Merge** or **Replace**; malformed or newer workspace versions are
+rejected before state changes. **Clear local data** removes edits, pins,
+imports and workspace state while leaving the generated personas and the
+SQLite store schema untouched.
+
+Proxy usernames and passwords are masked in the editor. They stay in the local
+store or extension storage and are deliberately excluded from extension
+mirrors, single-persona exports and workspaces. The local SQLite store and
+workspace state are created owner-only (`0700` directories, `0600` files).
+**Forget credentials** removes them from the current persona; save to write that
+change.
+
 Saving writes storage once. The service worker applies the change. If you close
 the popup during a save, the extension does not end up half-applied.
 
@@ -281,15 +334,17 @@ Set `FPSPOOF_CHROME=/path/to/binary` to choose a browser.
 | HTTP `sec-ch-ua*` headers | yes (DNR) | yes (CDP) |
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
-| TLS, JA3, HTTP/2 fingerprint | no | no |
+| TLS, JA3, HTTP/2 fingerprint | no | optional local uTLS bridge (`--tls`) |
 | WebRTC local IP leak | host candidates filtered | filtered, and UDP is blocked when a proxy is set |
 | `navigator.geolocation` | yes (the zone's city) | yes |
 | `navigator.connection`, `screen.orientation` | yes | yes |
 | Public IP and reverse DNS | no; use a proxy | no; use a proxy |
 | Font enumeration | no | no |
 
-No extension or launcher can change TLS. A site that fingerprints the TLS
-handshake will still see your real client. Section 12 explains this.
+No extension can change TLS. A plain `fps launch` also leaves it alone. The
+optional `fps launch --tls` bridge is the only path in this repository that
+changes the ClientHello; a site can still fingerprint HTTP/2 settings and other
+signals. Section 11.3 explains the bridge and its limits.
 
 ## 8. Check that it works
 
@@ -322,7 +377,8 @@ There were no skips.
 | Headless, extension mounted | `fps verify --extension` | **30/30** |
 | Generator across the matrix | `fps gen --all` / `fps validate` | **8/8 valid** |
 | Proxy egress, local listener | `pytest tests/test_egress.py` | **2 passed** |
-| SOCKS5 egress, local listener | `pytest tests/test_socks.py` | **2 passed** |
+| SOCKS5 egress and authenticated relay | `pytest tests/test_socks.py` | **3 passed** |
+| Loopback SOCKS relay | `pytest tests/test_socks_relay.py` | **2 passed** |
 | Tunnel detection and egress | `pytest tests/test_vpn_egress.py` | **8 passed** |
 | Chrome / Windows persona | `fps verify --browser chrome --platform windows` | **31/31** |
 | Edge / Linux persona | `fps verify --browser edge --platform linux` | **31/31** |
@@ -330,7 +386,7 @@ There were no skips.
 | Extension, edge-linux-0000 | `fps verify --extension --name edge-linux-0000` | **30/30** |
 | Live export, import, re-export | `python tools/live_roundtrip.py` | **0 field differences** |
 | Popup to launcher, all routes | `python tools/gui_roundtrip.py` | **31/31**, HTTP proxy, SOCKS5, and direct routes observed |
-| Full suite, clean store | `pytest -q` | **150 passed**, no skips |
+| Full suite, clean store | `pytest -q` | **216 passed**, no skips |
 | Headful, launcher | `fps verify --headful` | **31/31** |
 | Safari / macOS and iOS | `fps verify --browser safari --platform mac` / `ios` | **29/29** each |
 
@@ -395,7 +451,9 @@ it the stored default with `fps gen`.
 ### 8.6 What the harness does not prove
 
 The harness checks the values that `launcher/launch.py` measures. It does not
-test a third-party fingerprinting service. It does not test TLS or JA3.
+test a third-party fingerprinting service. The default harness does not test
+TLS or JA3. The optional `--tls` bridge uses the separate `ja3proxy` resource
+described in Section 11.3.
 
 ## 9. Commands
 
@@ -407,19 +465,22 @@ test a third-party fingerprinting service. It does not test TLS or JA3.
 | `fps show NAME` | Show one persona in detail. |
 | `fps validate [NAME]` | Re-run consistency and entropy checks. |
 | `fps stats` | Show entropy and persona spread. |
-| `fps export --out FILE` | Write a JSON bundle for another machine. |
+| `fps export --out FILE` | Write a JSON bundle for another machine. Credentials are excluded. |
+| `fps workspace export --out FILE` | Write a versioned, credential-free workspace (personas, imports, overrides, pins, active state and settings). |
+| `fps workspace import FILE --mode merge` | Merge a workspace, or use `--mode replace` to replace workspace-owned state. |
 | `fps delete NAME` | Delete a persona. |
-| `fps launch [NAME]` | Start a browser with the persona applied. |
+| `fps launch [NAME]` | Start a browser with the persona applied. Add `--tls` for the local uTLS bridge. |
+| `fps relay NAME` | Run a no-auth loopback SOCKS5 relay for an authenticated persona. |
 | `fps verify` | Run the live browser checks. |
 | `fps geo [ZONE]` | Show the city and coordinates for a timezone. |
 | `fps geo --lat L --lon N` | Find the nearest catalog city. |
-| `fps proxy NAME --url URL` | Attach a proxy, for example `http://user:pass@host:8080` or `socks5://host:1080`. |
+| `fps proxy NAME --url URL` | Attach a proxy, for example `http://user:pass@host:8080` or `socks5://user:pass@host:1080`. |
 | `fps proxy NAME --system` | Follow the operating system route. |
 | `fps proxy NAME --direct` | Ignore the system proxy. |
 | `fps proxy NAME --host H --port P` | Set the proxy field by field. |
 | `fps proxy NAME --clear` | Remove the proxy. |
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
-| `fps vpn --sync` | Write that view to `extension/data/vpn.json`. |
+| `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
@@ -472,8 +533,10 @@ control.
 # An HTTP proxy can take credentials.
 fps proxy chrome-windows-0000 --url 'http://user:pass@proxy.example:8080'
 
-# A SOCKS5 proxy uses no credentials; Chrome cannot send them.
-fps proxy chrome-windows-0000 --url 'socks5://proxy.example:1080'
+# A SOCKS5 provider with credentials: the launcher wraps it in a local relay.
+fps proxy chrome-windows-0000 --url 'socks5://user:pass@proxy.example:1080'
+fps launch chrome-windows-0000     # relay is automatic
+fps relay chrome-windows-0000      # for the extension, keep this running
 
 # Or set the fields one by one.
 fps proxy chrome-windows-0000 --scheme http --host 127.0.0.1 --port 8080
@@ -502,10 +565,60 @@ fps launch chrome-windows-0000                         # persona's proxy
 fps launch --proxy 'socks5://proxy.example:1080'       # one-off override
 ```
 
-Proxy passwords are stored in the extension profile in plain text. Use a
-dedicated proxy account. The proxy provider can see the traffic it carries.
+Proxy passwords are stored in the extension profile in plain text because Chrome
+needs them for proxy authentication. The local database and workspace state are
+owner-only (`0600` files inside `0700` directories). Use a dedicated proxy
+account. The proxy provider can see the traffic it carries.
 
-### 11.3 VPNs
+### 11.3 The optional local TLS bridge
+
+TLS is below the extension boundary, so the extension cannot change it. The
+launcher can optionally route through [`ja3proxy`](https://github.com/LyleMi/ja3proxy),
+an MIT-licensed local proxy that uses the Go `uTLS` library to make the
+upstream TLS ClientHello. This is the only code path in this repository that
+changes JA3/JA4.
+
+Install the external bridge once (Go 1.26.5 or newer):
+
+```bash
+go install github.com/LyleMi/ja3proxy/cmd/ja3proxy@latest
+export PATH="$(go env GOPATH)/bin:$PATH"
+```
+
+The launcher finds `ja3proxy` on `PATH`, in `~/go/bin`, in
+`~/.fp-spoof/bin`, or through `FPSPOOF_JA3PROXY`. Then:
+
+```bash
+fps launch --tls chrome-windows-0000
+fps launch --tls --tls-fingerprint chrome@131 chrome-windows-0000
+```
+
+What happens:
+
+- `ja3proxy` listens only on loopback and terminates TLS with a temporary CA.
+- The launcher computes the SPKI pin of the bridge leaf certificate and passes
+  `--ignore-certificate-errors-spki-list` to Chrome. The exception is scoped to
+  that leaf; Chrome's normal certificate checks stay on for other sites.
+- QUIC is disabled, because HTTP/3 would bypass the proxy. WebRTC uses the
+  proxied path.
+- Chrome/Edge personas use the `chrome@131` uTLS profile. Safari uses
+  `safari@16.0`, and iOS uses `ios@14`. `--tls-fingerprint` overrides the
+  profile.
+- An unauthenticated SOCKS5 or HTTP proxy is passed to `ja3proxy` as the
+  upstream. An authenticated SOCKS5 upstream is wrapped in the same loopback
+  no-auth relay the launcher uses, so the password never appears in the
+  `ja3proxy` process arguments. An authenticated HTTP upstream is refused for
+  the TLS bridge because `ja3proxy` accepts only a URL argument; use an
+  unauthenticated upstream or authenticated SOCKS5 instead.
+
+This bridge decrypts traffic on the machine running it and `ja3proxy` does not
+verify the upstream certificate. Use it only on systems you own or have
+explicit permission to test. It is not a replacement for a hardened VPN. The
+uTLS presets also lag the installed Chrome release, and HTTP/2 settings are a
+separate fingerprint; changing JA3 does not make every transport signal match.
+The extension cannot use the bridge. The bridge is not started by default.
+
+### 11.4 VPNs
 
 This project does not configure a VPN. It cannot start, stop, or verify a
 tunnel. A settings page that claimed otherwise would be misleading.
@@ -536,7 +649,7 @@ and says clearly when a persona without a proxy is showing your real connection.
 The request goes to a third party. That is why it is opt-in. `--endpoint`
 accepts another compatible JSON service, including one you host.
 
-### 11.4 WebRTC and connection values
+### 11.5 WebRTC and connection values
 
 `navigator.connection` (`effectiveType`, `downlink`, `rtt`, `saveData`) and
 `screen.orientation` follow the persona. ICE host candidates are removed from
@@ -545,9 +658,12 @@ without a proxy.
 
 ## 12. Limits
 
-- **TLS, JA3, HTTP/2 settings, and TCP fingerprints do not change.** Changing
-  JA3 needs a modified Chromium build that reorders the TLS ClientHello. An
-  extension and the DevTools Protocol cannot do it.
+- **TLS, JA3, HTTP/2 settings, and TCP fingerprints do not change by default.**
+  The extension and a plain launcher run leave them untouched. `fps launch
+  --tls` can change the TLS ClientHello through the optional local `ja3proxy`
+  bridge, but HTTP/2 settings, TCP, and the installed browser version remain
+  separate signals. The bridge is not available in the extension and is not a
+  full anti-detect browser.
 - **WebRTC can still reveal a public address through STUN.** The patch filters
   host candidates. A proxy also blocks non-proxied UDP. A peer can still learn
   your public address through STUN; that is what STUN does.
@@ -561,20 +677,31 @@ without a proxy.
   negative case: a persona with no proxy never contacts the listener and leaves
   the policy at `default`.
 - **What the SOCKS5 tests prove:** `tests/test_socks.py` starts a local,
-  dependency-free SOCKS5 listener. It drives both the launcher flag and the
-  extension's `chrome.proxy` path. The listener records the CONNECT target, the
-  origin receives the persona's `User-Agent`, and the page comes back through
-  the tunnel. No third-party proxy and no credentials are involved.
+  dependency-free SOCKS5 listener. It drives the launcher flag, the extension's
+  `chrome.proxy` path, and an authenticated upstream through the loopback relay.
+  The listener records the CONNECT target and authentication, the origin
+  receives the persona's `User-Agent`, and the page comes back through the
+  tunnel. `tests/test_socks_relay.py` covers the relay without a browser.
 - **What the egress tests do not cover:** a real third-party proxy, a
   third-party SOCKS proxy, UDP payloads, a headful run of those tests, and
   anything below HTTP.
-- **Chrome cannot authenticate to a SOCKS proxy.** It can route through SOCKS4
-  and SOCKS5, but the proxy API has no SOCKS credential field. Use an
-  IP-allowlisted SOCKS proxy, or use an authenticated HTTP or HTTPS proxy. The
-  popup drops SOCKS credentials instead of pretending to send them.
+- **Chrome cannot authenticate directly to a SOCKS proxy.** It can route through
+  SOCKS4 and SOCKS5, but the proxy API has no SOCKS credential field. The
+  launcher detects a SOCKS5 persona with a username and starts a loopback
+  no-auth relay that authenticates upstream. For the extension, run `fps relay
+  NAME` and point the extension at its loopback address. The popup drops SOCKS
+  credentials instead of pretending Chrome can send them.
+- **The TLS bridge is optional and external.** It needs `ja3proxy`, `openssl`,
+  and Go to install. It decrypts traffic locally and does not verify the
+  upstream certificate. Do not use it for banking or other high-security
+  browsing. Authenticated HTTP upstreams are refused so their password cannot
+  be exposed in the child process's arguments.
 - **A VPN is not configured or verified.** `system` mode only stops this project
   from overriding the operating system route. Whether a tunnel is up is between
   you and the operating system. The IP row never claims otherwise.
+- **`fps vpn --sync` writes local interface names** to
+  `extension/data/vpn.json`. The file is ignored and excluded from releases;
+  do not commit it.
 - **`fps vpn` sees only clients with a command-line tool on `PATH`.** A
   GUI-only client can be connected while nothing is reported. It also does not
   prove that a tunnel carries traffic. `fps egress` observes that, and its
@@ -611,8 +738,8 @@ Run `python tools/bench_store.py` to measure the current machine.
 Package size, measured with `python tools/bench_package.py`:
 
 ```
-extension                131.7 KB raw   39.0 KB gzip   18 files
-repository total         450.3 KB raw   144.5 KB gzip  74 files
+extension                157.1 KB raw   46.3 KB gzip   19 files
+repository total         654.8 KB raw   238.7 KB gzip  96 files
 persona mirror           10.6 KB (2% of the total), 8 personas
 ```
 
@@ -634,9 +761,14 @@ Current output:
 
 - **28 persona and workflow areas** mapped;
 - **0 missing control IDs**;
-- **65 wired controls** in the advanced page.
+- **79 wired controls** in the advanced page.
 
 The Profiles card covers the remaining tasks:
+
+- **Workspace JSON** exports/imports the versioned workspace, with merge or
+  replace mode. Credentials are excluded before the file is written.
+- **Clear local data** removes edits, pins, imports and workspace state after
+  confirmation; generated personas remain.
 
 - **Import JSON** accepts a file or pasted text. It validates with the same
   `check()` the service worker uses, then writes to `chrome.storage.local`.
@@ -683,7 +815,12 @@ The suite covers:
 - store idempotency;
 - the CLI end to end;
 - extension assets, including `node --check` on every script;
-- a Node harness for `schema.js`;
+- a Node harness for `schema.js` and the workspace module;
+- workspace merge/replace round-trips and malformed/future-version rejection;
+- credential redaction, masking, forget, and export exclusion;
+- undo/redo, discard, before-unload and persona-switch guards;
+- release zip contents, checksum, changelog/version checks, and a secret scan
+  demonstrated against a deliberately planted credential;
 - a fake `chrome` harness for the proxy and WebRTC logic;
 - a live popup-to-launcher run, including a SOCKS5 route;
 - observed HTTP proxy and SOCKS5 egress.
@@ -695,6 +832,11 @@ back from the service worker.
 `tests/test_vpn_egress.py` needs no browser and no network. It feeds each
 client's output shape to the parser and replaces the egress fetch with a
 fixture.
+
+`tests/test_socks_relay.py` covers the local relay's RFC 1929 handshake and
+failure path. `tests/test_tlsbridge.py` covers profile selection, upstream
+credential encoding, and the pinned Chrome flags; the bridge itself was
+smoke-tested against a local HTTPS origin with `ja3proxy`.
 
 The egress listeners are per test, not shared. With one shared listener, a
 request that Chrome sent after `session.close()` could land in the next test's
@@ -716,6 +858,8 @@ Use it on systems you own or have permission to test.
 
 ## 18. License
 
-No license has been chosen yet. The repository is public so you can read and
-review the code. Do not copy, modify, or redistribute it until the owner adds a
-license.
+fp-spoof is released under the MIT License. See [`LICENSE`](LICENSE).
+
+The optional TLS bridge uses [`ja3proxy`](https://github.com/LyleMi/ja3proxy),
+which is also MIT-licensed. It is installed separately and is not bundled in
+this repository.

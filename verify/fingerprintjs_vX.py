@@ -110,7 +110,10 @@ def fingerprint(profile: Any) -> float:
     if sensors_ok:
         score += WEIGHTS["sensors"]
 
-    touch = int(data.get("maxTouchPoints", data.get("touchPoints", 0)) or 0)
+    try:
+        touch = int(data.get("maxTouchPoints", data.get("touchPoints", 0)) or 0)
+    except (TypeError, ValueError):
+        touch = 0
     plugins = tuple(data.get("plugins") or ())
     memory = data.get("deviceMemory")
     caps_ok = True

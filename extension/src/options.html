@@ -13,6 +13,10 @@
 <p class="sub">Advanced &mdash; author the persona field by field.</p>
 </div>
 <div class="topbar-actions">
+<span id="dirty" class="dirty" role="status" hidden></span>
+<button id="undo" type="button" class="secondary" disabled>Undo</button>
+<button id="redo" type="button" class="secondary" disabled>Redo</button>
+<button id="discard" type="button" class="secondary" disabled>Discard</button>
 <button id="export" type="button" class="secondary">Export JSON</button>
 <button id="import-pick" type="button" class="secondary">Import JSON</button>
 <input id="import-file" type="file" accept="application/json" hidden>
@@ -28,18 +32,25 @@
 </nav>
 <main>
 <section class="banner" id="banner" aria-live="polite"></section>
-<nav class="jump" aria-label="Sections">
-<a href="#identity">Identity</a>
-<a href="#locale">Locale</a>
-<a href="#location">Location</a>
-<a href="#panel-screen">Screen</a>
-<a href="#hardware">Hardware</a>
-<a href="#graphics">Graphics</a>
-<a href="#noise">Noise</a>
-<a href="#randomize">Randomize</a>
-<a href="#network">Network</a>
-<a href="#profiles">Profiles</a>
-</nav>
+<div class="jump">
+<label for="section-jump">Jump to</label>
+<select id="section-jump">
+<option value="">Section...</option>
+<option value="#identity">Identity</option>
+<option value="#locale">Locale</option>
+<option value="#location">Location</option>
+<option value="#panel-screen">Screen</option>
+<option value="#hardware">Hardware</option>
+<option value="#graphics">Graphics</option>
+<option value="#noise">Noise</option>
+<option value="#randomize">Randomize</option>
+<option value="#pins">Pins</option>
+<option value="#coherence">Coherence</option>
+<option value="#profiles">Profiles</option>
+<option value="#applied">Applied</option>
+<option value="#network">Network</option>
+</select>
+</div>
 <section class="card" id="identity">
 <h2>Identity <span class="tag derived-tag">derived</span></h2>
 <p class="note">
@@ -54,6 +65,9 @@ device you picked. Editing them independently is how a profile becomes
 <dt>touch points</dt><dd id="ro-touch"></dd>
 </dl>
 </section>
+<details class="group" open>
+<summary>Locale &amp; location</summary>
+<div class="group-body">
 <section class="card" id="locale">
 <h2>Locale &amp; timezone <button class="pin" type="button" data-lock="locale" aria-pressed="false" title="Keep this section when rerolling">Pin</button></h2>
 <div class="field">
@@ -102,6 +116,12 @@ coordinates instead of prompting. The timezone stays the authority — coordinat
 far from it are flagged below rather than saved quietly.
 </em>
 </section>
+</div>
+</details>
+
+<details class="group">
+<summary>Device details</summary>
+<div class="group-body">
 <section class="card" id="panel-screen">
 <h2>Screen <button class="pin" type="button" data-lock="screen" aria-pressed="false" title="Keep this section when rerolling">Pin</button></h2>
 <div class="grid-3">
@@ -171,6 +191,12 @@ far from it are flagged below rather than saved quietly.
 </div>
 <em class="hint">Seeded, not random per call — the same persona must render the same canvas every time.</em>
 </section>
+</div>
+</details>
+
+<details class="group">
+<summary>Randomize &amp; pins</summary>
+<div class="group-body">
 <section class="card" id="randomize">
 <h2>Randomize</h2>
 <p class="note">Shuffle one axis without touching the rest. Pinned sections are left alone, and nothing is written until you press Save.</p>
@@ -188,6 +214,9 @@ far from it are flagged below rather than saved quietly.
 <h2>Pins <em class="hint">kept when you reroll</em></h2>
 <div id="locks" class="chips"></div>
 </section>
+</div>
+</details>
+
 <section class="card" id="coherence">
 <h2>Coherence <span id="coherence-count" class="tag derived-tag">none</span></h2>
 <ul id="checks" class="checks"></ul>
@@ -196,9 +225,28 @@ far from it are flagged below rather than saved quietly.
 <button id="reset-all" type="button" class="dangerous">Reset all edits</button>
 </div>
 </section>
+<details class="group">
+<summary>Profiles &amp; applied</summary>
+<div class="group-body">
 <section class="card" id="profiles">
 <h2>Profiles</h2>
 <p class="note">Import a profile exported here or a bundle from <code>fps export</code>. It is validated with the same rules as the generator before anything is written.</p>
+<div class="field field-stacked">
+<label for="workspace-text">Workspace JSON</label>
+<textarea id="workspace-text" rows="3" spellcheck="false" placeholder='{"schema":"fp-spoof.workspace","version":1,...}'></textarea>
+<div class="inline wrap">
+<button id="workspace-pick" type="button" class="secondary">Choose file</button>
+<input id="workspace-file" type="file" accept="application/json" hidden>
+<select id="workspace-mode">
+<option value="merge">Merge</option>
+<option value="replace">Replace</option>
+</select>
+<button id="workspace-export" type="button" class="secondary">Export workspace</button>
+<button id="workspace-import" type="button" class="secondary">Import workspace</button>
+</div>
+<p id="workspace-status" class="note" role="status"></p>
+<em class="hint">Workspaces carry personas, edits, pins and settings. Credentials are never included.</em>
+</div>
 <div class="field field-stacked">
 <label for="import-text">Profile JSON</label>
 <textarea id="import-text" rows="4" spellcheck="false" placeholder='{"ua": "...", "screenX": 1920, ...} or {"personas": {"name": {...}}}'></textarea>
@@ -211,6 +259,7 @@ far from it are flagged below rather than saved quietly.
 <button id="stats-run" type="button" class="secondary">Store stats</button>
 <button id="diff-run" type="button" class="secondary">Diff personas</button>
 <button id="delete" type="button" class="secondary">Delete this persona</button>
+<button id="clear-local" type="button" class="secondary">Clear local data</button>
 </div>
 <div class="grid-2">
 <div class="field"><label for="diff-a">A</label><select id="diff-a"></select></div>
@@ -235,6 +284,9 @@ far from it are flagged below rather than saved quietly.
 <dt>egress</dt><dd id="ap-egress">-</dd>
 </dl>
 </section>
+</div>
+</details>
+
 <section class="card" id="network">
 <h2>Network</h2>
 <p class="note">
@@ -263,7 +315,7 @@ UDP. With no proxy, the IP row stays honest and unchanged.
 <input id="proxy-url" type="text" placeholder="socks5://user:pass@host:1080" spellcheck="false" autocomplete="off">
 <button id="proxy-paste" type="button" class="secondary">Use URL</button>
 </div>
-<em class="hint">Paste what your provider sent. Credentials are kept in this browser profile in plain text — use a dedicated proxy account.</em>
+<em class="hint">Paste what your provider sent. Credentials stay in this browser profile, are masked, and are never written to exports or workspaces. Use a dedicated proxy account.</em>
 </div>
 <div class="grid-3">
 <div class="field">
@@ -287,16 +339,17 @@ UDP. With no proxy, the IP row stays honest and unchanged.
 <div class="grid-2">
 <div class="field">
 <label for="proxy-username">Username</label>
-<input id="proxy-username" type="text" autocomplete="off" spellcheck="false">
+<input id="proxy-username" type="password" autocomplete="off" spellcheck="false">
 </div>
 <div class="field">
 <label for="proxy-password">Password</label>
 <input id="proxy-password" type="password" autocomplete="off">
 </div>
 </div>
-<em class="hint">Chrome cannot send credentials to a SOCKS proxy. Use an IP-allowlisted SOCKS proxy, or choose HTTP or HTTPS for an authenticated proxy.</em>
-<div class="inline">
+<em class="hint">Chrome cannot send credentials to a SOCKS proxy. For an authenticated SOCKS5 upstream, run <code>fps relay NAME</code> and use its loopback address here; <code>fps launch NAME</code> starts the same relay automatically.</em>
+<div class="inline wrap">
 <button id="proxy-apply" type="button" class="secondary">Save proxy</button>
+<button id="proxy-forget" type="button" class="secondary">Forget credentials</button>
 <button id="proxy-clear" type="button" class="secondary">System / VPN</button>
 </div>
 <dl class="readouts">
@@ -305,7 +358,7 @@ UDP. With no proxy, the IP row stays honest and unchanged.
 <dt>bypass</dt><dd id="ro-bypass">—</dd>
 <dt>per-run</dt><dd><code id="ro-launch">fps launch NAME</code></dd>
 <dt>WebRTC</dt><dd id="ro-webrtc">host candidates filtered — no local IP leak</dd>
-<dt>TLS / JA3</dt><dd>your real ClientHello, unchanged</dd>
+<dt>TLS / JA3</dt><dd id="ro-tls">extension leaves the ClientHello unchanged; <code>fps launch --tls NAME</code> can use the optional local bridge</dd>
 </dl>
 </section>
 <p id="status" class="status" role="status"></p>

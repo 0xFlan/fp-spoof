@@ -124,7 +124,8 @@ quickNote.textContent = persona ? ipSummary(persona) : '';
 function renderSummary() {
 const persona = resolved();
 if (!persona) {
-summary.innerHTML = '<div><span>no persona</span><b>run: fps gen</b></div>';
+summary.textContent = '';
+appendSummaryRow('no persona', 'run: fps gen');
 verdict.className = 'verdict';
 verdict.textContent = '';
 return;
@@ -141,9 +142,8 @@ const rows = [
 ['gpu', shortGpu(persona)],
 ['device', describeDevice(persona)]
 ];
-summary.innerHTML = rows
-.map(([key, value]) => '<div><span>' + key + '</span><b>' + String(value) + '</b></div>')
-.join('');
+summary.textContent = '';
+for (const [key, value] of rows) appendSummaryRow(key, value);
 const problems = check(persona);
 const verdictInfo = summarise(problems);
 verdict.className = 'verdict ' + verdictInfo.level;
@@ -154,6 +154,16 @@ const details = problems.slice(0, 3).map((p) => p.message).join(' \u00b7 ');
 verdict.title = details + (pinned && problems[0].level === 'warn' ? ' (pinned fields are not auto-fixed)' : '');
 } else {
 verdict.title = '';
+}
+function appendSummaryRow(key, value) {
+const row = document.createElement('div');
+const label = document.createElement('span');
+label.textContent = key;
+const val = document.createElement('b');
+val.textContent = String(value);
+row.appendChild(label);
+row.appendChild(val);
+summary.appendChild(row);
 }
 }
 async function toggleLock(key) {
@@ -189,6 +199,10 @@ async function reroll() {
 const name = state.active || mirror.default || Object.keys(mirror.personas)[0];
 if (!name) return;
 const candidates = rerollCandidates(mirror.personas, name, state.locks);
+if (!candidates.length) {
+status.textContent = 'No persona matches the pinned fields.';
+return;
+}
 const next = nextInCycle(candidates, name);
 if (next && next !== name) {
 await persist({ active: next });
@@ -198,15 +212,24 @@ renderSummary();
 renderQuick();
 status.textContent = 'Rerolled to ' + labelFor(next) + '. Reload to apply.';
 } else {
+if ((state.locks || []).includes('noise')) {
+status.textContent = 'Only one persona matches the pins \u2014 noise is pinned.';
+return;
+}
 const persona = resolved();
 const rotated = rotateSeeds(persona);
 await commit(rotated, 'Only one persona matches the pins \u2014 reshuffled its noise.');
 }
 }
 async function reshuffle() {
-const next = nextIdentity(Object.keys(mirror.personas), state.active);
+const candidates = rerollCandidates(mirror.personas, state.active, state.locks);
+const next = nextInCycle(candidates, state.active);
+if (!candidates.length) {
+status.textContent = 'No persona matches the pinned fields.';
+return;
+}
 if (!next || next === state.active) {
-status.textContent = 'Only one persona exists \u2014 run: fps gen for more.';
+status.textContent = 'Only one persona matches the pins \u2014 run: fps gen for more.';
 return;
 }
 await persist({ active: next });
@@ -281,6 +304,8 @@ cities = table.cities || null;
 cities = null;
 }
 state = await readState();
+Object.assign(mirror.personas, state.workspacePersonas || {});
+Object.assign(mirror.personas, state.imports || {});
 if (!state.active) state.active = mirror.default || Object.keys(mirror.personas)[0] || null;
 enabledInput.checked = state.enabled !== false;
 renderPersonas();

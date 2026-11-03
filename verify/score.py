@@ -28,8 +28,14 @@ def score(
     on insufficient entropy.
     """
     problems: List[str] = reconcile(profile)
-    bits = entropy_bits(profile) if profile else 0.0
-    fp = fingerprint(profile) if profile else 0.0
+    try:
+        bits = entropy_bits(profile) if profile else 0.0
+    except Exception:
+        bits = 0.0
+    try:
+        fp = fingerprint(profile) if profile else 0.0
+    except Exception:
+        fp = 0.0
     details: Dict[str, Any] = {"fpjs": fp, "bits": bits, "errors": problems}
 
     if problems:

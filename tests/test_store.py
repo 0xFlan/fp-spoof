@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -52,6 +53,14 @@ def test_persona_payload_roundtrips(temp_home):
     persona = {"screenX": 1920, "plugins": ["PDF Viewer"], "deviceMemory": None}
     store.upsert(name="c", browser="safari", platform="mac", persona=persona)
     assert store.get("c")["persona"] == persona
+
+
+def test_database_and_app_directories_are_owner_only(temp_home):
+    store.upsert(name="private", browser="chrome", platform="windows",
+                 persona={"proxy": {"username": "alice", "password": "s3cret"}})
+    paths = [store.home(), store.db_path().parent, store.db_path()]
+    modes = [stat.S_IMODE(path.stat().st_mode) for path in paths]
+    assert modes == [0o700, 0o700, 0o600], modes
 
 
 def test_delete_and_hits(temp_home):

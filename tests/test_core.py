@@ -93,6 +93,34 @@ def test_reconcile_catches_an_impossible_proxy():
     assert {"proxy-scheme", "proxy-host", "proxy-port"} <= set(problems)
 
 
+def test_malformed_stored_values_are_reported_not_raised():
+    """A hand-edited store must not crash validate/diff/export."""
+    samples = [
+        {"browser": "chrome", "platform": "windows", "touchPoints": "x"},
+        {"browser": "chrome", "platform": "windows", "maxTouchPoints": "x",
+         "touchPoints": 0},
+        {"browser": "chrome", "platform": "windows", "hardwareConcurrency": "x"},
+        {"browser": "chrome", "platform": "windows", "zone": "x"},
+        {"browser": "chrome", "platform": "nope"},
+    ]
+    for sample in samples:
+        assert isinstance(reconcile(sample), list)
+        accepted, details = score(sample)
+        assert accepted is False
+        assert details["reason"]
+
+
+def test_launcher_patch_never_exposes_proxy_credentials_to_the_page():
+    from launcher.launch import patch_source
+
+    persona = gen(random.Random(4), "chrome", "windows")
+    persona["proxy"] = {"scheme": "http", "host": "10.0.0.5", "port": 8080,
+                        "username": "alice", "password": "s3cret"}
+    source = patch_source(persona)
+    assert "alice" not in source and "s3cret" not in source
+    assert "authRequired" in source
+
+
 def test_proxy_flags_are_the_only_egress_control():
     """The launcher cannot fake an IP, so the flags must be explicit and correct."""
     from launcher.launch import proxy_args

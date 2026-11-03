@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fp-spoof"
-version = "0.2.0"
+version = "0.4.0"
 description = "Local offline browser-fingerprint persona generator and spoofing toolkit"
+license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = []
 

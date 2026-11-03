@@ -18,8 +18,10 @@ from typing import Dict, List, Tuple
 
 
 class Socks5Listener:
-    def __init__(self, target: Tuple[str, int]) -> None:
+    def __init__(self, target: Tuple[str, int], username: str = None, password: str = None) -> None:
         self.target = target
+        self.username = username
+        self.password = "" if password is None else password
         self.connections: List[Dict[str, object]] = []
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -65,10 +67,29 @@ class Socks5Listener:
             client.settimeout(15)
             version, count = self._read(client, 2)
             methods = self._read(client, count)
-            if version != 5 or 0 not in methods:
+            if version != 5:
                 client.sendall(b"\x05\xff")
                 return
-            client.sendall(b"\x05\x00")
+            if self.username is not None:
+                if 2 not in methods:
+                    client.sendall(b"\x05\xff")
+                    return
+                client.sendall(b"\x05\x02")
+                auth_version = self._read(client, 1)[0]
+                user_len = self._read(client, 1)[0]
+                user = self._read(client, user_len).decode("utf-8")
+                pass_len = self._read(client, 1)[0]
+                password = self._read(client, pass_len).decode("utf-8")
+                ok = user == self.username and password == self.password
+                self._auth = {"username": user, "ok": ok}
+                client.sendall(b"\x01\x00" if ok else b"\x01\x01")
+                if not ok:
+                    return
+            elif 0 not in methods:
+                client.sendall(b"\x05\xff")
+                return
+            else:
+                client.sendall(b"\x05\x00")
 
             version, command, _reserved, atyp = self._read(client, 4)
             if version != 5:
@@ -90,6 +111,7 @@ class Socks5Listener:
                 "atyp": atyp,
                 "command": command,
                 "methods": list(methods),
+                "auth": getattr(self, "_auth", None),
             })
             if command != 1:
                 client.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")

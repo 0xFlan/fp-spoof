@@ -1,4 +1,4 @@
-export const CURRENT_SCHEMA = 2;
+export const CURRENT_SCHEMA = 3;
 export const LOCKABLE = [
 { key: 'platform', label: 'OS' },
 { key: 'browser', label: 'Browser' },
@@ -14,6 +14,7 @@ enabled: true,
 active: null,
 locks: [],
 imports: {},
+workspacePersonas: {},
 overrides: {}
 };
 export const PLATFORM_LABEL = {
@@ -157,8 +158,12 @@ return { proxy: null, error: 'not a proxy URL' };
 scheme = String(parsed.protocol || 'http:').replace(':', '').toLowerCase();
 host = parsed.hostname || '';
 port = parsed.port ? Number(parsed.port) : null;
+try {
 username = parsed.username ? decodeURIComponent(parsed.username) : null;
 password = parsed.password ? decodeURIComponent(parsed.password) : null;
+} catch (error) {
+return { proxy: null, error: 'credentials contain an invalid percent escape' };
+}
 } else {
 const match = /^(?:\[([^\]]+)\]|([^:/]+)):(\d{1,5})$/.exec(raw);
 if (!match) return { proxy: null, error: 'expected host:port or scheme://[user:pass@]host:port' };
@@ -175,29 +180,47 @@ if (!proxy) return IP_NOTE;
 const mode = String(proxy.mode || 'fixed_servers').toLowerCase();
 if (mode === 'system') return 'system / VPN \u00b7 follows your OS route';
 if (mode === 'direct') return 'direct \u00b7 system proxy ignored';
+const socks = String(proxy.scheme || '').indexOf('socks') === 0;
+const auth = proxy.username || proxy.authRequired;
 return 'via ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port +
-(proxy.username ? ' (auth)' : '') + ' \u00b7 WebRTC blocked';
+(auth ? (socks ? ' (auth required \u2014 use fps relay)' : ' (auth required)') : '') +
+' \u00b7 WebRTC blocked';
 }
 function isPlainObject(value) {
 return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 export async function readState() {
-const raw = (await chrome.storage.local.get(null)) || {};
+let raw = (await chrome.storage.local.get(null)) || {};
+if (!isPlainObject(raw)) raw = {};
+const locks = Array.isArray(raw.locks)
+? raw.locks.filter((item) => typeof item === 'string')
+: [];
 const state = {
 ...DEFAULTS,
 ...raw,
-locks: Array.isArray(raw.locks) ? raw.locks : [],
+enabled: raw.enabled !== false,
+active: typeof raw.active === 'string' ? raw.active : null,
+locks,
 imports: isPlainObject(raw.imports) ? raw.imports : {},
+workspacePersonas: isPlainObject(raw.workspacePersonas) ? raw.workspacePersonas : {},
 overrides: isPlainObject(raw.overrides) ? raw.overrides : {}
 };
-if (raw.schemaVersion !== CURRENT_SCHEMA) {
-await chrome.storage.local.set({
-schemaVersion: CURRENT_SCHEMA,
-enabled: state.enabled !== false,
-active: state.active || null,
-locks: state.locks,
-overrides: state.overrides
-});
+const patch = {};
+if (raw.schemaVersion !== CURRENT_SCHEMA) patch.schemaVersion = CURRENT_SCHEMA;
+if (raw.enabled !== undefined && raw.enabled !== state.enabled) patch.enabled = state.enabled;
+if (raw.active !== undefined && raw.active !== state.active) patch.active = state.active;
+const locksInvalid = raw.locks !== undefined &&
+(!Array.isArray(raw.locks) || raw.locks.some((item) => typeof item !== 'string'));
+if (locksInvalid || (raw.locks !== undefined && locks.length !== raw.locks.length)) {
+patch.locks = locks;
+}
+if (raw.imports !== undefined && !isPlainObject(raw.imports)) patch.imports = state.imports;
+if (raw.workspacePersonas !== undefined && !isPlainObject(raw.workspacePersonas)) {
+patch.workspacePersonas = state.workspacePersonas;
+}
+if (raw.overrides !== undefined && !isPlainObject(raw.overrides)) patch.overrides = state.overrides;
+if (Object.keys(patch).length) {
+await chrome.storage.local.set(patch);
 }
 return state;
 }
@@ -282,12 +305,48 @@ export function check(persona, cities) {
 if (!persona) return [{ level: 'error', field: 'persona', message: 'no persona selected' }];
 const out = [];
 const add = (level, field, message) => out.push({ level, field, message });
+// An imported object must carry enough identity to be applied. The old
+// checker accepted {} and then stored an inert "persona" with no values.
+const required = ['browser', 'platform', 'version', 'ua', 'platformKey',
+'screenX', 'screenY', 'pixelRatio', 'hardwareConcurrency', 'touchPoints',
+'maxTouchPoints', 'languagesZ', 'timezone', 'webglVendor', 'webglRenderer',
+'canvasSeed', 'audioSeed', 'plugins'];
+for (const field of required) {
+if (persona[field] === undefined || persona[field] === null || persona[field] === '') {
+add('error', field, 'is required');
+}
+}
+if (!('deviceMemory' in persona)) add('error', 'deviceMemory', 'is required (null is valid)');
+const supported = { chrome: ['windows', 'mac', 'linux'], edge: ['windows', 'mac', 'linux'], safari: ['mac', 'ios'] };
+if (persona.browser && persona.platform &&
+!(supported[persona.browser] || []).includes(persona.platform)) {
+add('error', 'platform', persona.platform + ' is not available on ' + persona.browser);
+}
+if (!Array.isArray(persona.languagesZ) || !persona.languagesZ.length) {
+add('error', 'languagesZ', 'must be a non-empty array');
+}
+if (!Array.isArray(persona.plugins)) add('error', 'plugins', 'must be an array');
+if (typeof persona.ua !== 'string' || !persona.ua) add('error', 'ua', 'must be a non-empty string');
+if (typeof persona.platformKey !== 'string' || !persona.platformKey) {
+add('error', 'platformKey', 'must be a non-empty string');
+}
+const numeric = ['screenX', 'screenY', 'pixelRatio', 'hardwareConcurrency',
+'touchPoints', 'maxTouchPoints', 'canvasSeed', 'audioSeed'];
+for (const field of numeric) {
+if (persona[field] !== undefined && !isFinite(Number(persona[field]))) {
+add('error', field, 'must be a number');
+}
+}
 const ios = persona.platform === 'ios';
 if (ios && persona.deviceMemory != null && persona.deviceMemory > 8) {
 add('error', 'deviceMemory', 'no iOS device reports more than 8 GB');
 }
 if (ios && persona.hardwareConcurrency > 8) {
 add('error', 'hardwareConcurrency', 'no iOS device reports more than 8 cores');
+}
+if (persona.touchPoints != null && persona.maxTouchPoints != null &&
+Number(persona.touchPoints) !== Number(persona.maxTouchPoints)) {
+add('error', 'touchPoints', 'must agree with maxTouchPoints');
 }
 if (ios && !(persona.touchPoints > 0)) {
 add('error', 'touchPoints', 'an iOS device must report touch points');
@@ -301,7 +360,7 @@ add('error', 'pixelRatio', 'no desktop display ships above 2x');
 if (persona.screenX < 320 || persona.screenY < 320) {
 add('error', 'screenX', 'no real screen is that small');
 }
-if (persona.hardwareConcurrency < 2) {
+if (Number(persona.hardwareConcurrency) < 2) {
 add('error', 'hardwareConcurrency', 'at least 2 cores are reported by every browser');
 }
 const language = ((persona.languagesZ || [])[0] || '').toLowerCase();
@@ -338,14 +397,26 @@ const names = Object.keys(personas || {});
 const current = personas && personas[active];
 if (!current) return names;
 const pinned = new Set(locks || []);
-const matched = names.filter((name) => {
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+return names.filter((name) => {
 const p = personas[name];
 if (!p) return false;
 if (pinned.has('platform') && p.platform !== current.platform) return false;
 if (pinned.has('browser') && p.browser !== current.browser) return false;
+if (pinned.has('screen') &&
+(p.screenX !== current.screenX || p.screenY !== current.screenY ||
+Number(p.pixelRatio) !== Number(current.pixelRatio))) return false;
+if (pinned.has('hardware') &&
+(p.hardwareConcurrency !== current.hardwareConcurrency ||
+p.deviceMemory !== current.deviceMemory)) return false;
+if (pinned.has('locale') &&
+(!same(p.languagesZ, current.languagesZ) || p.timezone !== current.timezone)) return false;
+if (pinned.has('gpu') &&
+(p.webglRenderer !== current.webglRenderer || p.webglVendor !== current.webglVendor)) return false;
+if (pinned.has('noise') &&
+(p.canvasSeed !== current.canvasSeed || p.audioSeed !== current.audioSeed)) return false;
 return true;
 });
-return matched.length ? matched : names;
 }
 export function nextIdentity(names, active) {
 return nextInCycle(names, active);

@@ -58,6 +58,42 @@ def db_path() -> Path:
     return home() / "pools" / "profiles.db"
 
 
+def _under_home(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(home().resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def ensure_private_dir(path: Path) -> None:
+    """Create an app-owned directory with owner-only permissions."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def ensure_private_file(path: Path) -> None:
+    """Make a state or export file owner-readable only."""
+    if not path.is_file():
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def ensure_parent(path: Path) -> None:
+    """Create a parent directory and tighten it when it is app-owned."""
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if _under_home(parent):
+        ensure_private_dir(home())
+        ensure_private_dir(parent)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -69,11 +105,17 @@ def _connect() -> sqlite3.Connection:
         conn = _connections.get(key)
         if conn is not None:
             return conn
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if _under_home(path):
+            ensure_private_dir(home())
+            ensure_private_dir(path.parent)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(key, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        for suffix in ("", "-wal", "-shm"):
+            ensure_private_file(Path(key + suffix))
         _connections[key] = conn
         return conn
 

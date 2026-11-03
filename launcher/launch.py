@@ -23,7 +23,10 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from fix.redact import redact_persona
 from fpr import net
+from fpr.socks import Socks5Relay, SocksRelayError
+from fpr.tlsbridge import TlsBridge, TlsBridgeError
 from launcher.cdp import CDPError, PipeCDP
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +73,9 @@ def patch_source(persona: Dict[str, Any]) -> str:
     """Persona prelude + the shared patch script, ready to inject."""
     if not PATCH_JS.exists():
         raise LaunchError("missing injection script: %s" % PATCH_JS)
-    payload = json.dumps(persona, default=str, sort_keys=True)
+    # ``patch.js`` runs in the page's MAIN world. The network credentials are
+    # applied by the extension worker / browser flags, never exposed to a page.
+    payload = json.dumps(redact_persona(persona), default=str, sort_keys=True)
     return "window.__FPS_PERSONA__ = %s;\n%s" % (payload, PATCH_JS.read_text(encoding="utf-8"))
 
 
@@ -103,6 +108,8 @@ class Session:
         session_id: str,
         extension_id: Optional[str] = None,
         extension_error: Optional[str] = None,
+        relay: Optional[Socks5Relay] = None,
+        bridge: Optional[TlsBridge] = None,
     ) -> None:
         self.process = process
         self.cdp = cdp
@@ -110,6 +117,8 @@ class Session:
         self.session_id = session_id
         self.extension_id = extension_id
         self.extension_error = extension_error
+        self.relay = relay
+        self.bridge = bridge
         # Result of running the extension's own network module against the real
         # chrome APIs, when one was applied. None means it was not reachable.
         self.extension_network: Optional[Dict[str, Any]] = None
@@ -168,14 +177,22 @@ class Session:
         ``chrome.proxy`` and ``chrome.privacy`` APIs — and then reads the applied
         values back instead of trusting the write.
         """
-        payload = json.dumps({"proxy": net.parse(persona.get("proxy"))})
+        proxy = net.parse(persona.get("proxy"))
+        payload = json.dumps({"name": persona.get("name"), "proxy": proxy})
         expression = (
             "(async () => {"
             "  if (typeof self.__FPS_APPLY_NETWORK__ !== 'function') {"
             "    return { error: 'network hook missing in the worker' };"
             "  }"
+            "  const state = await chrome.storage.local.get(null);"
+            "  const name = %s.name || state.active;"
+            "  if (name) {"
+            "    const overrides = { ...(state.overrides || {}) };"
+            "    overrides[name] = { ...(overrides[name] || {}), proxy: %s.proxy };"
+            "    await chrome.storage.local.set({ overrides });"
+            "  }"
             "  return await self.__FPS_APPLY_NETWORK__(chrome, %s);"
-            "})()" % payload
+            "})()" % (payload, payload, payload)
         )
         applied = self.evaluate_extension(expression, timeout=timeout)
         observed = self.evaluate_extension(
@@ -225,6 +242,10 @@ class Session:
                 pass
         self.cdp.close()
         shutil.rmtree(self.profile_dir, ignore_errors=True)
+        if self.bridge is not None:
+            self.bridge.close()
+        if self.relay is not None:
+            self.relay.close()
 
 
 def proxy_args(proxy: Optional[Dict[str, Any]]) -> List[str]:
@@ -260,8 +281,15 @@ def launch(
     chrome: Optional[str] = None,
     extra_args: Sequence[str] = (),
     proxy: Optional[Dict[str, Any]] = None,
+    tls: bool = False,
+    tls_fingerprint: Optional[str] = None,
 ) -> Session:
-    """Start a browser and apply ``persona`` to it."""
+    """Start a browser and apply ``persona`` to it.
+
+    ``tls`` starts the optional local uTLS bridge.  A SOCKS5 proxy with
+    credentials is automatically wrapped in a loopback no-auth relay, because
+    Chrome cannot send SOCKS credentials itself.
+    """
     binary = chrome or chrome_path()
     if not binary:
         raise LaunchError("no Chrome/Chromium/Brave/Edge binary found; pass --chrome PATH")
@@ -270,6 +298,36 @@ def launch(
 
     source = patch_source(persona)
     profile_dir = tempfile.mkdtemp(prefix="fpspoof-profile-")
+    effective_persona = persona
+    local_proxy = proxy
+    relay: Optional[Socks5Relay] = None
+    bridge: Optional[TlsBridge] = None
+    try:
+        if tls:
+            bridge = TlsBridge.start(persona, fingerprint=tls_fingerprint, upstream=proxy)
+            local_proxy = {
+                "mode": "fixed_servers",
+                "scheme": "http",
+                "host": "127.0.0.1",
+                "port": bridge.port,
+                "bypass": [],
+            }
+            effective_persona = dict(persona)
+            effective_persona["proxy"] = local_proxy
+        elif (proxy
+              and str(proxy.get("scheme") or "").lower() == "socks5"
+              and proxy.get("username") is not None):
+            relay = Socks5Relay.from_proxy(proxy).start()
+            local_proxy = relay.local_proxy()
+            effective_persona = dict(persona)
+            effective_persona["proxy"] = local_proxy
+    except (TlsBridgeError, SocksRelayError, OSError) as exc:
+        shutil.rmtree(profile_dir, ignore_errors=True)
+        if bridge is not None:
+            bridge.close()
+        if relay is not None:
+            relay.close()
+        raise LaunchError(str(exc)) from exc
 
     # fd 3: browser reads commands, fd 4: browser writes replies.
     cmd_read, cmd_write = os.pipe()
@@ -296,22 +354,36 @@ def launch(
         "--use-mock-keychain",
         "--lang=%s" % ((persona.get("languagesZ") or ["en-US"])[0]),
     ]
-    args.extend(proxy_args(proxy))
+    args.extend(proxy_args(local_proxy))
+    if bridge is not None:
+        args.extend(bridge.chrome_args())
     if headless:
         args.append("--headless=new")
     args.extend(extra_args)
     args.append("about:blank")
 
-    process = subprocess.Popen(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        preexec_fn=_child_setup,
-        # 3 and 4 must survive CPython's fd sweep, which runs *after*
-        # preexec_fn; without them Chrome reports "pipe descriptors are not open".
-        pass_fds=(cmd_read, out_write, 3, 4),
-    )
+    try:
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=_child_setup,
+            # 3 and 4 must survive CPython's fd sweep, which runs *after*
+            # preexec_fn; without them Chrome reports "pipe descriptors are not open".
+            pass_fds=(cmd_read, out_write, 3, 4),
+        )
+    except Exception as exc:
+        os.close(cmd_read)
+        os.close(out_write)
+        os.close(cmd_write)
+        os.close(out_read)
+        shutil.rmtree(profile_dir, ignore_errors=True)
+        if bridge is not None:
+            bridge.close()
+        if relay is not None:
+            relay.close()
+        raise LaunchError("could not start browser %s: %s" % (binary, exc)) from exc
     os.close(cmd_read)
     os.close(out_write)
 
@@ -322,6 +394,10 @@ def launch(
         process.kill()
         cdp.close()
         shutil.rmtree(profile_dir, ignore_errors=True)
+        if bridge is not None:
+            bridge.close()
+        if relay is not None:
+            relay.close()
         raise LaunchError("browser did not answer on the debugging pipe: %s" % exc) from exc
 
     # Branded Chrome 137+ silently ignores --load-extension, so mount the
@@ -396,9 +472,14 @@ def launch(
             process.kill()
         cdp.close()
         shutil.rmtree(profile_dir, ignore_errors=True)
+        if bridge is not None:
+            bridge.close()
+        if relay is not None:
+            relay.close()
         raise LaunchError("could not configure the browser: %s" % exc) from exc
 
-    session = Session(process, cdp, profile_dir, session_id, extension_id, extension_error)
+    session = Session(process, cdp, profile_dir, session_id, extension_id, extension_error,
+                      relay=relay, bridge=bridge)
 
     # When the extension is mounted, its own module is what decides the route:
     # a proxy stored on a *different* persona must not fight the one just
@@ -408,12 +489,16 @@ def launch(
     # and the caller can apply it again once the worker is alive.
     if extension_id:
         try:
-            session.apply_extension_network(persona, timeout=3.0)
+            session.apply_extension_network(effective_persona, timeout=3.0)
         except (LaunchError, CDPError):
             session.extension_network = None
 
     if url and url != "about:blank":
-        session.goto(url)
+        try:
+            session.goto(url)
+        except CDPError as exc:
+            session.close()
+            raise LaunchError("could not navigate to %s: %s" % (url, exc)) from exc
     return session
 
 
@@ -578,13 +663,16 @@ def verify_persona(
     other_persona: Optional[Dict[str, Any]] = None,
     extension: Optional[str] = None,
     proxy: Optional[Dict[str, Any]] = None,
+    tls: bool = False,
+    tls_fingerprint: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply ``persona`` in a real browser and compare observed vs expected."""
     server = _ProbeServer().start()
     checks: List[Dict[str, Any]] = []
     try:
         session = launch(persona, url=server.url, headless=headless, chrome=chrome,
-                         extension=extension, proxy=proxy or persona.get("proxy"))
+                         extension=extension, proxy=proxy or persona.get("proxy"),
+                         tls=tls, tls_fingerprint=tls_fingerprint)
         try:
             if extension:
                 # Give the service worker a moment to install its DNR header
@@ -689,7 +777,8 @@ def verify_persona(
         other_server = _ProbeServer().start()
         try:
             other = launch(other_persona, url=other_server.url, headless=headless, chrome=chrome,
-                           extension=extension, proxy=other_persona.get("proxy"))
+                           extension=extension, proxy=other_persona.get("proxy"),
+                           tls=tls, tls_fingerprint=tls_fingerprint)
             try:
                 other_observed = other.evaluate(PROBE_JS)
             finally:

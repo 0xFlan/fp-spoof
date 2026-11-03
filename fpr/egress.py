@@ -40,7 +40,8 @@ def distance_km(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float
     d_phi = math.radians(lat_b - lat_a)
     d_lambda = math.radians(lon_b - lon_a)
     h = math.sin(d_phi / 2) ** 2 + math.cos(phi_a) * math.cos(phi_b) * math.sin(d_lambda / 2) ** 2
-    return 2 * EARTH_KM * math.asin(math.sqrt(h))
+    # Floating point can put an antipodal pair a few ulps outside [0, 1].
+    return 2 * EARTH_KM * math.asin(math.sqrt(min(1.0, max(0.0, h))))
 
 
 def compare(observed: Dict[str, Any], persona: Optional[Dict[str, Any]],
@@ -52,8 +53,9 @@ def compare(observed: Dict[str, Any], persona: Optional[Dict[str, Any]],
     expected = {
         "city": geo.get("city"),
         "timezone": geo.get("timezone") or (persona or {}).get("timezone"),
-        "lat": geo.get("lat"),
-        "lon": geo.get("lon"),
+        # Generated personas use latitude/longitude; older imports use lat/lon.
+        "lat": geo.get("lat") if geo.get("lat") is not None else geo.get("latitude"),
+        "lon": geo.get("lon") if geo.get("lon") is not None else geo.get("longitude"),
     }
     observed_loc = str(payload.get("loc") or "")
     distance = None

@@ -13,3 +13,7 @@ pkgutil/
 *.egg-info/
 .pytest_cache/
 artifacts/
+dist/
+
+# Local VPN inventory from `fps vpn --sync`; contains machine-specific interfaces.
+extension/data/vpn.json

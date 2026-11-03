@@ -70,6 +70,24 @@ def test_summary_counts_only_real_tunnels_and_mirrors(tmp_path):
     assert json.loads(target.read_text())["connected"] == ["A"]
 
 
+def test_egress_reads_generated_latitude_longitude():
+    from fpr.fingerprint import gen
+
+    persona = gen(__import__("random").Random(4), "chrome", "windows")
+    persona["geo"] = {"city": "Tokyo", "latitude": 35.6895, "longitude": 139.6917}
+    result = egress.compare({"ip": "203.0.113.9", "city": "Tokyo",
+                             "loc": "35.6895,139.6917"}, persona)
+    assert result["persona"]["lat"] == 35.6895
+    assert result["persona"]["lon"] == 139.6917
+    assert result["distance_km"] == 0
+
+
+def test_egress_distance_is_finite_at_the_antipode():
+    # Floating point can leave h a few ulps above one; asin would then raise.
+    assert egress.distance_km(-70.36958773240134, 18.456208592598443,
+                              70.36958773281447, 198.45620859269332) > 20000
+
+
 def test_egress_distance_flags_a_persona_that_does_not_match():
     payload = {"ip": "203.0.113.9", "city": "Sydney", "country": "AU",
                "org": "AS1221 Telstra", "loc": "-33.87,151.21"}

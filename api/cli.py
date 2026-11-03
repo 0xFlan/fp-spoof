@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from fix.reconcile import describe, reconcile
+from fix.redact import redact_persona
 from fpr import catalog, egress, geo as geodata, net, vpn
 from fpr.fingerprint import entropy_bits, gen, mean_distance
-from models import store
+from fpr.socks import Socks5Relay, SocksRelayError
+from models import store, workspace as workspace_store
 from verify.fingerprintjs_vX import fingerprint
 from verify.score import score as acceptance
 
@@ -35,6 +39,25 @@ def extension_dir() -> Path:
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
+
+def _redacted_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A store row safe for JSON output (proxy credentials removed)."""
+    safe = dict(row)
+    safe["persona"] = redact_persona(row.get("persona") or {})
+    return safe
+
+
+def _combo_error(browser: str, platform: str) -> Optional[str]:
+    """Return a user-facing error for an unsupported browser/platform pair."""
+    try:
+        supported = catalog.platforms_for(browser)
+    except catalog.CatalogError as exc:
+        return str(exc)
+    if platform not in supported:
+        return ("browser %r is not available on %r; supported: %s"
+                % (browser, platform, ", ".join(supported)))
+    return None
+
 
 def _persona_line(row: Dict[str, Any]) -> str:
     persona = row.get("persona") or {}
@@ -96,9 +119,9 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
     personas: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         persona = row.get("persona") or {}
-        personas[row["name"]] = persona
+        personas[row["name"]] = redact_persona(persona)
     if extra:
-        personas.update(extra)
+        personas.update({name: redact_persona(persona) for name, persona in extra.items()})
     write_geo_mirror()
     path = mirror_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +151,7 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
     # The static MAIN-world content script reads this synchronously at
     # document_start, before any page script runs. Rewriting it on every
     # `fps gen` is what makes early application possible without storage I/O.
-    default_persona = personas.get(payload["default"]) if payload["default"] else None
+    default_persona = redact_persona(personas.get(payload["default"])) if payload["default"] else None
     bomb = extension_dir() / "src" / "persona.js"
     bomb.parent.mkdir(parents=True, exist_ok=True)
     bomb_text = (
@@ -146,6 +169,9 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
 # --------------------------------------------------------------------------
 
 def cmd_gen(args: argparse.Namespace) -> int:
+    if args.count < 1:
+        print("error: --count must be at least 1", file=sys.stderr)
+        return 2
     combos: List[tuple] = []
     if args.all:
         combos = catalog.combos()
@@ -194,7 +220,8 @@ def cmd_gen(args: argparse.Namespace) -> int:
             )
 
     if args.json:
-        print(json.dumps(created, indent=2, default=str))
+        print(json.dumps([{**item, "persona": redact_persona(item.get("persona") or {})}
+                          for item in created], indent=2, default=str))
     else:
         for row in created:
             print(_persona_line(row))
@@ -215,7 +242,7 @@ def cmd_gen(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     rows = store.list_profiles(args.pool)
     if args.json:
-        print(json.dumps(rows, indent=2, default=str))
+        print(json.dumps([_redacted_row(row) for row in rows], indent=2, default=str))
         return 0
     if not rows:
         print("no profiles yet — run: fps gen")
@@ -232,7 +259,9 @@ def cmd_show(args: argparse.Namespace) -> int:
         print("error: no profile named %r" % args.name, file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps(row, indent=2, default=str))
+        safe = dict(row)
+        safe["persona"] = redact_persona(row.get("persona") or {})
+        print(json.dumps(safe, indent=2, default=str))
         return 0
     persona = row.get("persona") or {}
     print("name        %s" % row["name"])
@@ -312,17 +341,55 @@ def cmd_export(args: argparse.Namespace) -> int:
         return 1
     payload = {
         "version": 1,
+        "redacted": True,
         "exported": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "default": rows[0]["name"],
-        "personas": {row["name"]: row.get("persona") or {} for row in rows},
+        "personas": {row["name"]: redact_persona(row.get("persona") or {}) for row in rows},
     }
     if args.out:
         out = Path(args.out).expanduser()
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        try:
+            store.ensure_parent(out)
+            out.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+            store.ensure_private_file(out)
+        except OSError as exc:
+            print("error: cannot write export: %s" % exc, file=sys.stderr)
+            return 1
         print("wrote %s (%d personas)" % (out, len(rows)))
     else:
         print(json.dumps(payload, indent=2, default=str))
+    return 0
+
+
+def cmd_workspace_export(args: argparse.Namespace) -> int:
+    payload = workspace_store.build_workspace()
+    text = json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n"
+    if args.out:
+        path = Path(args.out).expanduser()
+        try:
+            store.ensure_parent(path)
+            path.write_text(text, encoding="utf-8")
+            store.ensure_private_file(path)
+        except OSError as exc:
+            print("error: cannot write workspace: %s" % exc, file=sys.stderr)
+            return 1
+        print("wrote %s (%d personas, %d imported)" % (
+            path, len(payload["personas"]), len(payload["imports"])))
+    else:
+        print(text, end="")
+    return 0
+
+
+def cmd_workspace_import(args: argparse.Namespace) -> int:
+    try:
+        payload = workspace_store.read_workspace(Path(args.path).expanduser())
+        summary = workspace_store.import_workspace(payload, args.mode)
+    except (workspace_store.WorkspaceError, OSError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    print("%s workspace: %d personas, %d imports, active %s, %d locks, %d overrides" % (
+        summary["mode"], summary["personas"], summary["imports"],
+        summary["active"] or "none", summary["locks"], summary["overrides"]))
     return 0
 
 
@@ -356,6 +423,10 @@ def cmd_launch(args: argparse.Namespace) -> int:
         if rows:
             row = rows[0]
         else:
+            problem = _combo_error(args.browser, args.platform)
+            if problem:
+                print("error: %s" % problem, file=sys.stderr)
+                return 2
             persona = gen(random.Random(0), args.browser, args.platform)
             row = {"name": "(ephemeral)", "persona": persona}
 
@@ -376,6 +447,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
     if not binary:
         print("error: no Chrome/Chromium/Brave/Edge found; pass --chrome PATH", file=sys.stderr)
         return 1
+    if not Path(binary).exists():
+        print("error: browser binary not found: %s" % binary, file=sys.stderr)
+        return 1
     if args.dry_run:
         print("chrome   %s" % binary)
         print("profile  %s" % row["name"])
@@ -384,6 +458,16 @@ def cmd_launch(args: argparse.Namespace) -> int:
         print("extension %s" % (extension_dir() if not args.no_extension else "(disabled)"))
         print("proxy    %s" % ("%s://%s:%s" % (proxy["scheme"], proxy["host"], proxy["port"])
                                 if proxy else "none (real egress IP)"))
+        if getattr(args, "tls", False):
+            from fpr.tlsbridge import TlsBridgeError, fingerprint_for
+            print("tls      ja3proxy %s (starts only without --dry-run)"
+                  % (args.tls_fingerprint or fingerprint_for(persona)))
+            try:
+                from fpr.tlsbridge import find_ja3proxy
+                binary_tls = find_ja3proxy()
+            except Exception:
+                binary_tls = None
+            print("bridge   %s" % (binary_tls or "not installed; go install github.com/LyleMi/ja3proxy/cmd/ja3proxy@latest"))
         return 0
 
     extension = None if args.no_extension else str(extension_dir())
@@ -400,11 +484,19 @@ def cmd_launch(args: argparse.Namespace) -> int:
             extension=extension,
             chrome=binary,
             proxy=proxy,
+            tls=getattr(args, "tls", False),
+            tls_fingerprint=getattr(args, "tls_fingerprint", None),
         )
     except LaunchError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1
 
+    if session.bridge is not None:
+        print("tls bridge  127.0.0.1:%d (%s; leaf SPKI pinned)"
+              % (session.bridge.port, session.bridge.fingerprint))
+    if session.relay is not None:
+        print("socks relay 127.0.0.1:%d -> %s:%d (authenticated upstream)"
+              % (session.relay.port, session.relay.upstream_host, session.relay.upstream_port))
     if session.extension_id:
         print("extension   %s" % session.extension_id)
     elif extension:
@@ -412,12 +504,16 @@ def cmd_launch(args: argparse.Namespace) -> int:
               file=sys.stderr)
     print("profile dir %s" % session.profile_dir)
     print("browser is running — close it to exit")
+    status = 0
     try:
-        session.wait()
+        status = session.wait()
     except KeyboardInterrupt:
         pass
     finally:
         session.close()
+    if status not in (0, None):
+        print("error: browser exited with status %s" % status, file=sys.stderr)
+        return 1
     return 0
 
 
@@ -435,9 +531,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
             mirror = json.loads((extension_dir() / "personas.json").read_text())
         except (OSError, ValueError):
             mirror = {}
+        if not isinstance(mirror, dict) or not isinstance(mirror.get("personas"), dict):
+            print("error: extension/personas.json has no valid personas object — run: fps gen",
+                  file=sys.stderr)
+            return 1
         name = getattr(args, "name", None) or mirror.get("default")
-        persona = (mirror.get("personas") or {}).get(name) if name else None
-        if not persona:
+        persona = mirror["personas"].get(name) if name else None
+        if not isinstance(persona, dict) or not persona:
             print("error: extension/personas.json has no personas — run: fps gen", file=sys.stderr)
             return 1
         other = None
@@ -448,12 +548,18 @@ def cmd_verify(args: argparse.Namespace) -> int:
             mirror_file.write_text(
                 json.dumps(mirror, separators=(",", ":"), sort_keys=True),
                 encoding="utf-8")
-        print("using the extension's persona: %s" % name)
+        if not getattr(args, "json", False):
+            print("using the extension's persona: %s" % name)
     else:
+        problem = _combo_error(args.browser, args.platform)
+        if problem:
+            print("error: %s" % problem, file=sys.stderr)
+            return 2
         persona = gen(random.Random(args.seed), args.browser, args.platform)
         other = gen(random.Random(args.seed + 1), args.browser, args.platform)
 
-    print("verifying %s on %s in %s" % (args.browser, args.platform, Path(binary).name))
+    if not getattr(args, "json", False):
+        print("verifying %s on %s in %s" % (args.browser, args.platform, Path(binary).name))
     try:
         result = verify_persona(
             persona,
@@ -461,6 +567,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             headless=not args.headful,
             other_persona=other,
             extension=str(extension_dir()) if args.extension else None,
+            tls=getattr(args, "tls", False),
+            tls_fingerprint=getattr(args, "tls_fingerprint", None),
         )
     except LaunchError as exc:
         print("error: %s" % exc, file=sys.stderr)
@@ -485,8 +593,43 @@ def cmd_verify(args: argparse.Namespace) -> int:
             ))
     passed = sum(1 for c in result["checks"] if c["ok"])
     total = len(result["checks"])
-    print("%d/%d checks passed" % (passed, total))
+    if not getattr(args, "json", False):
+        print("%d/%d checks passed" % (passed, total))
     return 0 if passed == total else 1
+
+
+def cmd_relay(args: argparse.Namespace) -> int:
+    """Keep a no-auth loopback SOCKS5 relay alive for the extension."""
+    if not 0 <= args.port <= 65535:
+        print("error: port must be between 0 and 65535", file=sys.stderr)
+        return 2
+    row = store.get(args.name)
+    if row is None:
+        print("error: no profile named %r" % args.name, file=sys.stderr)
+        return 1
+    persona = row.get("persona") or {}
+    proxy = persona.get("proxy") if isinstance(persona, dict) else None
+    if not isinstance(proxy, dict) or str(proxy.get("scheme") or "").lower() != "socks5":
+        print("error: %s has no SOCKS5 proxy" % args.name, file=sys.stderr)
+        return 1
+    try:
+        relay = Socks5Relay.from_proxy(proxy, listen_port=args.port).start()
+    except (SocksRelayError, OSError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    upstream = "%s:%d" % (relay.upstream_host, relay.upstream_port)
+    print("SOCKS5 relay  socks5://127.0.0.1:%d" % relay.port)
+    print("upstream      %s%s" % (upstream, " (authenticated)" if relay.has_credentials else ""))
+    print("Set this local address in the extension, or use fps launch %s." % args.name)
+    print("Chrome cannot send SOCKS credentials; keep this command running. Ctrl-C stops it.")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        relay.close()
+    return 0
 
 
 def cmd_extension(args: argparse.Namespace) -> int:
@@ -505,6 +648,12 @@ def cmd_geo(args: argparse.Namespace) -> int:
         if args.lat is None or args.lon is None:
             print("error: pass both --lat and --lon", file=sys.stderr)
             return 1
+        if not math.isfinite(args.lat) or not math.isfinite(args.lon):
+            print("error: coordinates must be finite numbers", file=sys.stderr)
+            return 2
+        if not (-90.0 <= args.lat <= 90.0) or not (-180.0 <= args.lon <= 180.0):
+            print("error: latitude must be -90..90 and longitude -180..180", file=sys.stderr)
+            return 2
         found = geodata.nearest(args.lat, args.lon)
         if not found:
             print("error: the location table is empty", file=sys.stderr)
@@ -640,8 +789,8 @@ def cmd_diff(args: argparse.Namespace) -> int:
         if row is None:
             print("error: no profile named %r" % label, file=sys.stderr)
             return 1
-    a = left.get("persona") or {}
-    b = right.get("persona") or {}
+    a = redact_persona(left.get("persona") or {})
+    b = redact_persona(right.get("persona") or {})
     keys = sorted(set(a) | set(b))
     differing = [key for key in keys if json.dumps(a.get(key), sort_keys=True, default=str) !=
                  json.dumps(b.get(key), sort_keys=True, default=str)]
@@ -673,6 +822,10 @@ def cmd_roll(args: argparse.Namespace) -> int:
     The point is that every field is drawn together by the generator and then
     validated before it is stored: a roll can never be a mix of two devices.
     """
+    problem = _combo_error(args.browser, args.platform)
+    if problem:
+        print("error: %s" % problem, file=sys.stderr)
+        return 2
     rng = random.Random(args.seed) if args.seed is not None else random.SystemRandom()
     persona = gen(rng, args.browser, args.platform)
     problems = reconcile(persona)
@@ -701,7 +854,8 @@ def cmd_roll(args: argparse.Namespace) -> int:
 
     geo = persona.get("geo") or {}
     if args.json:
-        print(json.dumps({"name": name, "persona": persona, "accepted": accepted}, indent=2, default=str))
+        print(json.dumps({"name": name, "persona": redact_persona(persona),
+                          "accepted": accepted}, indent=2, default=str))
     else:
         print("%-22s %s %s  %sx%s  %s  %.4f, %.4f" % (
             name, persona["browser"], persona["platform"],
@@ -772,6 +926,10 @@ def build_parser() -> argparse.ArgumentParser:
     launch.add_argument("--dry-run", action="store_true")
     launch.add_argument("--proxy", default=None, metavar="HOST:PORT",
                         help="override the persona's proxy for this launch")
+    launch.add_argument("--tls", action="store_true",
+                        help="start the local ja3proxy TLS bridge (requires ja3proxy)")
+    launch.add_argument("--tls-fingerprint", default=None,
+                        help="override the ja3proxy profile, e.g. chrome@131")
     launch.set_defaults(handler=cmd_launch)
 
     verify = sub.add_parser("verify", help="apply a persona in a real browser and check it")
@@ -783,6 +941,10 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("--name", default=None, help="persona to load when --extension is used")
     verify.add_argument("--extension", action="store_true",
                         help="also load the unpacked extension and check document_start injection")
+    verify.add_argument("--tls", action="store_true",
+                        help="run through the local ja3proxy TLS bridge")
+    verify.add_argument("--tls-fingerprint", default=None,
+                        help="override the ja3proxy profile, e.g. chrome@131")
     verify.add_argument("--json", action="store_true")
     verify.set_defaults(handler=cmd_verify)
 
@@ -837,9 +999,25 @@ def build_parser() -> argparse.ArgumentParser:
     diff_cmd.add_argument("--json", action="store_true")
     diff_cmd.set_defaults(handler=cmd_diff)
 
+    relay = sub.add_parser("relay", help="run a local no-auth relay for a SOCKS5 persona")
+    relay.add_argument("name")
+    relay.add_argument("--port", type=int, default=1080,
+                       help="local relay port (default 1080)")
+    relay.set_defaults(handler=cmd_relay)
+
     extension = sub.add_parser("extension", help="print the extension path")
     extension.add_argument("--sync", action="store_true", help="refresh personas.json first")
     extension.set_defaults(handler=cmd_extension)
+
+    workspace_cmd = sub.add_parser("workspace", help="export or import a portable workspace")
+    workspace_sub = workspace_cmd.add_subparsers(dest="workspace_command", required=True)
+    workspace_export = workspace_sub.add_parser("export", help="export workspace JSON")
+    workspace_export.add_argument("--out", default=None, help="write to this file instead of stdout")
+    workspace_export.set_defaults(handler=cmd_workspace_export)
+    workspace_import = workspace_sub.add_parser("import", help="import workspace JSON")
+    workspace_import.add_argument("path")
+    workspace_import.add_argument("--mode", choices=("merge", "replace"), default="merge")
+    workspace_import.set_defaults(handler=cmd_workspace_import)
 
     return parser
 

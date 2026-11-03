@@ -221,22 +221,63 @@ patchOn(screenProto, 'pixelDepth', persona.colorDepth || 24);
 patchOn([Window.prototype], 'devicePixelRatio', persona.pixelRatio || 1);
 patchOn([Window.prototype], 'outerWidth', persona.screenX);
 patchOn([Window.prototype], 'outerHeight', persona.screenY);
+var defaultZoneInstances = typeof WeakSet === 'function' ? new WeakSet() : null;
 wrapMethod(Intl.DateTimeFormat.prototype, 'resolvedOptions', function (original) {
 return function resolvedOptions() {
 var options = original.call(this);
 try {
+if (!defaultZoneInstances || defaultZoneInstances.has(this)) {
 options.timeZone = timezone;
 if (persona.languagesZ && persona.languagesZ.length) {
 options.locale = persona.languagesZ[0];
+}
 }
 } catch (e) { /* ignore */ }
 return options;
 };
 });
+// resolvedOptions alone is not enough: format() still used the host zone.
+// Default an omitted timeZone to the persona, but respect an explicit one.
+if (globalThis.Intl && typeof Intl.DateTimeFormat === 'function') {
+var RealDateTimeFormat = Intl.DateTimeFormat;
+var DateTimeFormat = function DateTimeFormat(locales, options) {
+var next = options && typeof options === 'object' ? Object.assign({}, options) : {};
+var implicit = !next.timeZone;
+if (implicit) next.timeZone = timezone;
+try {
+var instance = new RealDateTimeFormat(locales, next);
+if (implicit && defaultZoneInstances) defaultZoneInstances.add(instance);
+return instance;
+} catch (e) {
+return new RealDateTimeFormat(locales, options);
+}
+};
+try {
+DateTimeFormat.prototype = RealDateTimeFormat.prototype;
+DateTimeFormat.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf;
+} catch (e) { /* ignore */ }
+hide(DateTimeFormat);
+try {
+Object.defineProperty(Intl, 'DateTimeFormat', {
+value: DateTimeFormat, writable: true, configurable: true
+});
+} catch (e) { /* ignore */ }
+}
 wrapMethod(Date.prototype, 'getTimezoneOffset', function () {
 return function getTimezoneOffset() {
 return -offsetMinutes(timezone, new Date(this.getTime()));
 };
+});
+['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach(function (name) {
+wrapMethod(Date.prototype, name, function (original) {
+return function () {
+var args = Array.prototype.slice.call(arguments);
+var options = args[1] && typeof args[1] === 'object' ? Object.assign({}, args[1]) : {};
+if (!options.timeZone) options.timeZone = timezone;
+args[1] = options;
+return original.apply(this, args);
+};
+});
 });
 var geo = persona.geo || null;
 var watchCounter = 1;

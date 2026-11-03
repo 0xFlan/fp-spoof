@@ -47,6 +47,14 @@ def entropy_field(p: Dict[str, Any]) -> Dict[str, float]:
     platforms = catalog.platforms_for(browser) if browser in catalog.browsers() else []
     os_spec = catalog.os_table().get(platform, {})
     spec = catalog.browsers().get(browser, {})
+    try:
+        screens = catalog.screens_for(platform)
+    except catalog.CatalogError:
+        screens = []
+    try:
+        gpus = catalog.gpus_for(platform, os_spec.get("architecture", "x86_64"))
+    except catalog.CatalogError:
+        gpus = []
 
     langs = catalog.locale()["languages"]
     tz_count = max((len(catalog.locale()["timezones"].get(entry[0], []) or [1]) for entry in langs), default=1)
@@ -55,12 +63,12 @@ def entropy_field(p: Dict[str, Any]) -> Dict[str, float]:
         "browser": _bits(browser_count),
         "platform": _bits(len(platforms)),
         "version": _bits(len(spec.get("versions", []))),
-        "screen": _bits(len(catalog.screens_for(platform))),
+        "screen": _bits(len(screens)),
         "deviceMemory": _bits(len(os_spec.get("mem") or [])),
         "hardwareConcurrency": _bits(len(os_spec.get("conc") or [])),
         "languages": _bits(len(langs)),
         "timezone": _bits(tz_count),
-        "gpu": _bits(len(catalog.gpus_for(platform, os_spec.get("architecture", "x86_64")))),
+        "gpu": _bits(len(gpus)),
         "zone": _bits(len(os_spec.get("zone") or [])),
     }
     return {k: round(v, 4) for k, v in out.items()}

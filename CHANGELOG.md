@@ -1,0 +1,48 @@
+# Changelog
+
+## 0.4.0 — Phase 0 release hardening
+
+- Removed proxy credentials from the extension mirror, persona exports, and
+  credential-free workspace exports. Credentials remain in the local store or
+  extension storage and can be removed with **Forget credentials**.
+- Added versioned workspace export/import with merge and replace modes.
+- Added unsaved-change protection, undo/redo, discard, and a real before-unload
+  guard in the advanced editor.
+- Added **Clear local data**, which removes overrides, pins, imports, and
+  workspace state without touching generated personas.
+- Added deterministic release packaging, checksum, changelog/version checks,
+  artifact secret scanning, and a single CI entrypoint.
+- Kept proxy, privacy, and WebRequest access required: the launcher reads the
+  applied route and authentication state from the service worker, and optional
+  grants would leave those APIs unavailable to its clean-profile flow.
+- Hardened workspace state and imported personas against malformed or partial
+  values; invalid personas are rejected or skipped instead of crashing.
+- Redacted proxy credentials from every page injection, JSON export, list
+  output, and mirror extra, including credential-bearing URLs in free text and
+  string proxy values.
+- Fixed Intl/Date timezone spoofing, per-field pins during reroll and
+  reshuffle, generated egress coordinates, Edge-on-Linux validation, malformed
+  proxy URLs and ports, and haversine rounding at antipodal coordinates.
+- Fixed the SOCKS route being cleared by a background storage write.
+- Turned bad browser/platform pairs, non-positive counts, non-finite locations,
+  relay ports, and unwritable export paths into documented exit codes instead
+  of tracebacks.
+- Hardened launcher failure handling: dead or closed CDP pipes, a browser that
+  cannot start, and navigation errors now raise `LaunchError` and clean up.
+- Persisted the launcher's proxy override in extension storage so a later
+  service-worker sync cannot replace it with the baked persona's route.
+- Normalized corrupt extension storage and coalesced startup/install syncs so a
+  migration cannot clear a freshly applied route.
+- Release validation now checks the README version marker and exact zip/source
+  byte parity.
+- Added release, workspace, redaction, scanner, and editor regression tests.
+- Made `fps verify --json` emit valid JSON with no progress text, and covered both the launcher and extension paths with regressions.
+- Security audit: owner-only database/workspace permissions, text-only popup
+  rendering for imported personas, case-insensitive and username-only
+  credential redaction, authenticated SOCKS5 TLS-bridge relay, and removal of
+  the machine-specific VPN inventory from source and release packages.
+
+## 0.3.0
+
+- Added the grouped advanced editor, section picker, and toolbar icon set.
+- Added SOCKS5 relay and optional TLS bridge support.

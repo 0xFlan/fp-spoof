@@ -65,10 +65,13 @@ def parse(value: Any) -> Optional[Dict[str, Any]]:
     else:
         text = str(value).strip()
         if "://" in text:
-            parts = urlsplit(text)
-            scheme = (parts.scheme or "http").lower()
-            host = parts.hostname or ""
-            port = parts.port
+            try:
+                parts = urlsplit(text)
+                scheme = (parts.scheme or "http").lower()
+                host = parts.hostname or ""
+                port = parts.port
+            except ValueError as exc:
+                raise ProxyError("invalid proxy URL") from exc
             username = unquote(parts.username) if parts.username else None
             password = unquote(parts.password) if parts.password else None
             bypass = []

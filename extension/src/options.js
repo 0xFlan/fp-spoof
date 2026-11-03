@@ -14,6 +14,7 @@ normaliseProxy,
 parseProxyUrl,
 ipSummary
 } from './schema.js';
+import { buildWorkspace, parseWorkspace, redactPersona } from './workspace.js';
 const el = (id) => document.getElementById(id);
 const send = (message) => new Promise((resolve) => chrome.runtime.sendMessage(message, (r) => resolve(r || {})));
 const DPR_CHOICES = [1, 1.25, 1.5, 2, 3];
@@ -24,8 +25,64 @@ let cities = null;
 let state = null;
 let name = null;
 let draft = null;
+let bakedPersonas = {};
+let history = [];
+let historyIndex = -1;
 const baked = () => mirror.personas[name] || null;
 const savedPatch = () => (state.overrides || {})[name] || {};
+const clone = (value) => JSON.parse(JSON.stringify(value));
+function baseline() {
+return mergePersona(baked(), savedPatch());
+}
+function isDirty() {
+return !!draft && !!baseline() && JSON.stringify(draft) !== JSON.stringify(baseline());
+}
+function syncDirty() {
+const dirty = isDirty();
+const badge = el('dirty');
+if (badge) {
+badge.hidden = !dirty;
+badge.textContent = dirty ? 'Unsaved changes' : '';
+}
+const undo = el('undo');
+const redo = el('redo');
+const discard = el('discard');
+if (undo) undo.disabled = historyIndex <= 0;
+if (redo) redo.disabled = historyIndex < 0 || historyIndex >= history.length - 1;
+if (discard) discard.disabled = !dirty;
+}
+function resetHistory() {
+history = draft ? [clone(draft)] : [];
+historyIndex = history.length - 1;
+syncDirty();
+}
+function setDraft(next) {
+if (!next) return;
+if (!history.length) {
+history = [clone(draft)];
+historyIndex = 0;
+}
+if (JSON.stringify(next) === JSON.stringify(history[historyIndex])) return;
+history = history.slice(0, historyIndex + 1);
+history.push(clone(next));
+historyIndex = history.length - 1;
+draft = next;
+syncDirty();
+}
+function confirmDiscard() {
+return typeof window === 'undefined' || typeof window.confirm !== 'function'
+? true
+: window.confirm('Discard unsaved changes?');
+}
+function downloadJSON(filename, value) {
+const blob = new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' });
+const url = URL.createObjectURL(blob);
+const anchor = document.createElement('a');
+anchor.href = url;
+anchor.download = filename;
+anchor.click();
+URL.revokeObjectURL(url);
+}
 function option(value, label) {
 const node = document.createElement('option');
 node.value = value == null ? '' : String(value);
@@ -232,8 +289,9 @@ if (!proxy) return 'none \u2014 your real egress IP';
 const mode = String(proxy.mode || 'fixed_servers');
 if (mode === 'system') return 'system / VPN \u2014 no proxy configured';
 if (mode === 'direct') return 'direct \u2014 system proxy ignored';
+const socks = String(proxy.scheme || '').indexOf('socks') === 0;
 return proxy.scheme + '://' + proxy.host + ':' + proxy.port +
-(proxy.username ? ' (auth)' : '');
+(proxy.username ? (socks ? ' (auth \u2014 use fps relay)' : ' (auth)') : '');
 }
 function renderProxy() {
 const proxy = draft.proxy || null;
@@ -249,8 +307,10 @@ el('ro-proxy').textContent = describeProxy(proxy);
 el('ro-bypass').textContent = proxy && proxy.bypass && proxy.bypass.length
 ? proxy.bypass.join(', ')
 : '\u2014';
+const socksRelay = proxy && String(proxy.scheme || '').indexOf('socks') === 0 && proxy.username;
 el('ro-launch').textContent = proxy && String(proxy.mode || 'fixed_servers') === 'fixed_servers'
-? 'fps launch ' + (name || 'NAME') + ' --proxy ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port
+? 'fps launch ' + (name || 'NAME') + (socksRelay ? ' (relay automatic)' :
+' --proxy ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port)
 : 'fps launch ' + (name || 'NAME');
 el('ro-webrtc').textContent = proxy
 ? 'restricted to the proxied path \u2014 no host candidates'
@@ -340,18 +400,23 @@ el('ap-egress').textContent = draft.proxy
 renderGeo();
 renderProxy();
 el('save').disabled = verdict.level === 'error';
+syncDirty();
 }
 function update(key, value) {
-draft = derived({ ...draft, [key]: value });
+setDraft(derived({ ...draft, [key]: value }));
 if (key === 'deviceMemory') renderMemoryOptions();
 refresh();
 }
-function pick(id) {
+function pick(id, force = false) {
+if (!force && id !== name && isDirty() && !confirmDiscard()) return false;
 name = id;
 draft = mergePersona(baked(), savedPatch());
+history = [];
+resetHistory();
 renderDevices();
 renderForm();
 setStatus('');
+return true;
 }
 const SHUFFLE_GROUPS = {
 screen: ['screenX', 'screenY', 'pixelRatio'],
@@ -392,7 +457,7 @@ for (const field of SHUFFLE_GROUPS[group]) {
 if (source[field] !== undefined) next[field] = source[field];
 }
 }
-draft = derived(next);
+setDraft(derived(next));
 renderForm();
 setRandomize('Shuffled ' + wanted.join(', ') + '. Not saved until you press Save.');
 }
@@ -404,6 +469,14 @@ return response;
 function setStatus(text) {
 el('status').textContent = text;
 }
+el('section-jump').addEventListener('change', (event) => {
+const target = document.querySelector(event.target.value);
+if (!target) return;
+const group = target.closest('details.group');
+if (group) group.open = true;
+target.scrollIntoView({ block: 'start' });
+event.target.value = '';
+});
 el('timezone').addEventListener('change', (event) => update('timezone', event.target.value));
 el('language-push').addEventListener('click', () => {
 const tag = el('language-add').value;
@@ -415,7 +488,7 @@ renderLanguages();
 el('screen').addEventListener('change', (event) => {
 if (event.target.value === 'custom') return;
 const [width, height] = event.target.value.split('x').map(Number);
-draft = derived({ ...draft, screenX: width, screenY: height });
+setDraft(derived({ ...draft, screenX: width, screenY: height }));
 el('screenX').value = width;
 el('screenY').value = height;
 refresh();
@@ -445,7 +518,7 @@ el('geo-place').addEventListener('change', (event) => {
 const zone = event.target.value;
 const entry = cities && cities[zone];
 if (!entry) return;
-draft = derived({ ...draft, timezone: zone, geo: { ...entry } });
+setDraft(derived({ ...draft, timezone: zone, geo: { ...entry } }));
 el('timezone').value = zone;
 renderGeo();
 refresh();
@@ -458,11 +531,11 @@ if (!near) {
 setStatus('No location table loaded \u2014 run: fps gen, then reload this page.');
 return;
 }
-draft = derived({
+setDraft(derived({
 ...draft,
 timezone: near.timezone,
 geo: { ...near.entry, accuracy: geo.accuracy || near.entry.accuracy }
-});
+}));
 el('timezone').value = near.timezone;
 renderGeo();
 refresh();
@@ -508,14 +581,27 @@ el('proxy-clear').addEventListener('click', () => {
 update('proxy', { mode: 'system' });
 setStatus('System routing \u2014 your OS route, including any VPN, applies.');
 });
+el('proxy-forget').addEventListener('click', () => {
+const proxy = draft && draft.proxy ? { ...draft.proxy } : null;
+if (!proxy || (!proxy.username && !proxy.password && !proxy.authRequired)) {
+setStatus('There are no stored proxy credentials to forget.');
+return;
+}
+delete proxy.username;
+delete proxy.password;
+delete proxy.authRequired;
+setDraft(derived({ ...draft, proxy }));
+renderForm();
+setStatus('Proxy credentials removed. Save to write the change.');
+});
 el('canvas-dice').addEventListener('click', () => {
-draft = rotateSeeds(draft);
+setDraft(rotateSeeds(draft));
 el('canvasSeed').value = draft.canvasSeed;
 el('audioSeed').value = draft.audioSeed;
 refresh();
 });
 el('audio-dice').addEventListener('click', () => {
-draft = rotateSeeds(draft);
+setDraft(rotateSeeds(draft));
 el('canvasSeed').value = draft.canvasSeed;
 el('audioSeed').value = draft.audioSeed;
 refresh();
@@ -529,6 +615,7 @@ else delete overrides[name];
 await persist({ overrides });
 renderDevices();
 renderForm();
+resetHistory();
 chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (tabs) => {
 const count = (tabs || []).length;
 const saved = Object.keys(patch).length
@@ -543,15 +630,37 @@ el('reset-persona').addEventListener('click', async () => {
 const overrides = { ...(state.overrides || {}) };
 delete overrides[name];
 await persist({ overrides });
-pick(name);
+pick(name, true);
 setStatus('Reverted ' + name + ' to the generated persona.');
 });
 el('reset-all').addEventListener('click', async () => {
 await persist({ overrides: {}, locks: [] });
 renderLocks();
 renderPins();
-pick(name);
+pick(name, true);
 setStatus('Removed all edits and pins.');
+});
+el('undo').addEventListener('click', () => {
+if (historyIndex <= 0) return;
+historyIndex -= 1;
+draft = clone(history[historyIndex]);
+renderForm();
+setStatus('Undid the last edit.');
+});
+el('redo').addEventListener('click', () => {
+if (historyIndex < 0 || historyIndex >= history.length - 1) return;
+historyIndex += 1;
+draft = clone(history[historyIndex]);
+renderForm();
+setStatus('Redid the last edit.');
+});
+el('discard').addEventListener('click', () => {
+if (!isDirty()) return;
+draft = baseline();
+history = [];
+resetHistory();
+renderForm();
+setStatus('Discarded unsaved edits.');
 });
 document.querySelectorAll('[data-lock]').forEach((button) => {
 button.addEventListener('click', () => toggleLock(button.dataset.lock));
@@ -562,14 +671,57 @@ el('shuffle-hardware').addEventListener('click', () => applyShuffle(['hardware']
 el('shuffle-graphics').addEventListener('click', () => applyShuffle(['gpu']));
 el('shuffle-noise').addEventListener('click', () => applyShuffle(['noise']));
 el('export').addEventListener('click', () => {
-const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
-const url = URL.createObjectURL(blob);
-const anchor = document.createElement('a');
-anchor.href = url;
-anchor.download = name + '.json';
-anchor.click();
-URL.revokeObjectURL(url);
-setStatus('Exported ' + name + '.json');
+downloadJSON(name + '.json', redactPersona(draft));
+setStatus('Exported ' + name + '.json without credentials.');
+});
+el('workspace-export').addEventListener('click', () => {
+if (isDirty()) {
+ el('workspace-status').textContent = 'Save or discard unsaved edits before exporting a workspace.';
+ return;
+}
+const payload = buildWorkspace({
+ personas: { ...bakedPersonas, ...(state.workspacePersonas || {}) },
+ imports: state.imports || {},
+ overrides: state.overrides || {},
+ locks: state.locks || [],
+ active: state.active,
+ settings: { enabled: state.enabled !== false }
+});
+const text = JSON.stringify(payload, null, 2);
+el('workspace-text').value = text;
+downloadJSON('fp-spoof-workspace.json', payload);
+ el('workspace-status').textContent = 'Exported a credential-free workspace.';
+});
+el('workspace-pick').addEventListener('click', () => el('workspace-file').click());
+el('workspace-file').addEventListener('change', async () => {
+const file = el('workspace-file').files && el('workspace-file').files[0];
+if (!file) return;
+el('workspace-text').value = await file.text();
+el('workspace-status').textContent = 'Loaded ' + file.name + ' — press Import workspace.';
+});
+el('workspace-import').addEventListener('click', async () => {
+const parsed = parseWorkspace(el('workspace-text').value.trim());
+if (parsed.error) {
+el('workspace-status').textContent = 'Import failed: ' + parsed.error;
+return;
+}
+if (isDirty() && !confirmDiscard()) return;
+const result = await send({
+ type: 'importWorkspace',
+ workspace: parsed.workspace,
+ mode: el('workspace-mode').value
+});
+if (!result.ok) {
+el('workspace-status').textContent = 'Import failed: ' + result.error;
+return;
+}
+state = await readState();
+mirror.personas = { ...bakedPersonas, ...(state.workspacePersonas || {}), ...(state.imports || {}) };
+renderDevices();
+renderLocks();
+renderPins();
+pick(state.active || mirror.default || Object.keys(mirror.personas)[0] || null, true);
+el('workspace-status').textContent = 'Imported workspace (' + el('workspace-mode').value + ').';
 });
 async function boot() {
 const response = await fetch(chrome.runtime.getURL('personas.json'));
@@ -582,8 +734,10 @@ cities = table.cities || null;
 cities = null;
 }
 state = await readState();
-// Imported personas live in storage, not personas.json; without this merge a
-// reopened page resolves the active name to nothing and exports null.
+// Generated personas live in personas.json; imported/workspace personas live
+// in storage. Keep the baked set separate for workspace export.
+bakedPersonas = { ...mirror.personas };
+Object.assign(mirror.personas, state.workspacePersonas || {});
 Object.assign(mirror.personas, state.imports || {});
 if (!state.active) state.active = mirror.default || Object.keys(mirror.personas)[0] || null;
 renderLocks();
@@ -633,12 +787,14 @@ if (!text) {
 el('import-status').textContent = 'Import failed: paste a profile or choose a file.';
 return;
 }
+if (isDirty() && !confirmDiscard()) return;
 const result = await send({ type: 'importProfile', text, name });
 if (!result.ok) {
 el('import-status').textContent = 'Import failed: ' + result.error;
 return;
 }
 const stored = await readState();
+Object.assign(mirror.personas, stored.workspacePersonas || {});
 Object.assign(mirror.personas, stored.imports || {});
 if (stored.active) state.active = stored.active;
 renderDevices();
@@ -652,7 +808,8 @@ const overrides = state.overrides || {};
 const edited = names.filter((name) => overrides[name]).length;
 const locks = (state.locks || []).length;
 el('stats-out').textContent = [
-'baked personas   ' + Object.keys(mirror.personas).length,
+'baked personas   ' + Object.keys(bakedPersonas).length,
+'workspace        ' + Object.keys(state.workspacePersonas || {}).length,
 'imported         ' + Object.keys(state.imports || {}).length,
 'edited           ' + edited,
 'pins             ' + locks,
@@ -684,6 +841,7 @@ el('diff-out').textContent = lines.length ? lines.join('\n') : 'no differences';
 });
 let confirmingDelete = false;
 el('delete').addEventListener('click', async () => {
+if (isDirty() && !confirmDiscard()) return;
 if (!confirmingDelete) {
 confirmingDelete = true;
 el('delete').textContent = 'Confirm delete';
@@ -699,7 +857,30 @@ return;
 }
 delete mirror.personas[name];
 renderDevices();
+delete (state.workspacePersonas || {})[name];
+delete (state.imports || {})[name];
 const remaining = Object.keys(mirror.personas);
-pick(remaining[0] || null);
+pick(remaining[0] || null, true);
 el('delete-status').textContent = 'Deleted ' + name + '.';
+});
+el('clear-local').addEventListener('click', async () => {
+if (!window.confirm('Clear edits, pins, imported personas and extension state? Generated personas remain.')) return;
+const result = await send({ type: 'clearLocalData' });
+if (!result.ok) {
+setStatus('Clear failed: ' + (result.error || 'unknown error'));
+return;
+}
+state = await readState();
+mirror.personas = { ...bakedPersonas };
+name = null;
+renderDevices();
+renderLocks();
+renderPins();
+pick(state.active || mirror.default || Object.keys(mirror.personas)[0] || null, true);
+setStatus('Cleared local edits, pins, imports and extension state. Generated personas remain.');
+});
+window.addEventListener('beforeunload', (event) => {
+if (!isDirty()) return;
+event.preventDefault();
+event.returnValue = '';
 });

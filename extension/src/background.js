@@ -1,5 +1,6 @@
 import { readState, mergePersona, check, summarise, effectiveActive, parseImport } from './schema.js';
 import { applyNetwork, installProxyAuth } from './network.js';
+import { applyWorkspace, validateWorkspace, redactPersona } from './workspace.js';
 let activeProxy = null;
 self.__FPS_APPLY_NETWORK__ = async (api, persona) => {
 activeProxy = (persona && persona.proxy) || null;
@@ -40,12 +41,11 @@ return mergePersona(base, (state.overrides || {})[name]);
 async function context() {
 const mirror = await loadMirror(false);
 const state = await readState();
-const merged = { ...mirror, personas: { ...mirror.personas, ...(state.imports || {}) } };
+const merged = { ...mirror, personas: { ...mirror.personas, ...(state.workspacePersonas || {}), ...(state.imports || {}) } };
 const active = effectiveActive(state, merged);
-if (active && active !== state.active) {
-state.active = active;
-chrome.storage.local.set({ active }).catch(() => {});
-}
+// Resolving the fallback must not write storage: a write triggers sync(), and
+// sync() would re-apply the baked persona's proxy and clear a route the
+// launcher/test hook just applied. The effective name is still returned.
 return { state, mirror: merged, active, persona: resolvePersona({ ...state, active }, merged) };
 }
 function quoteBrand(brand, version) {
@@ -103,6 +103,8 @@ await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [RULE_ID]
 }
 async function applyToTab(tabId, persona) {
 if (!persona) return false;
+// The page can read __FPS_PERSONA__; proxy auth stays in the worker only.
+const pagePersona = redactPersona(persona);
 try {
 await chrome.scripting.executeScript({
 target: { tabId, allFrames: false },
@@ -116,7 +118,7 @@ func: (payload) => {
 window.__FPS_PERSONA__ = payload;
 if (typeof window.__FPS_APPLY__ === 'function') window.__FPS_APPLY__(payload);
 },
-args: [persona]
+args: [pagePersona]
 });
 return true;
 } catch (error) {
@@ -136,7 +138,9 @@ color: verdict.level === 'error' ? '#e5484d' : verdict.level === 'warn' ? '#f5a5
 });
 } catch (error) { /* badge is cosmetic */ }
 }
-async function sync() {
+let syncPromise = null;
+let syncDirty = false;
+async function syncOnce() {
 const { state, active, persona } = await context();
 if (persona) {
 await applyHeaders(persona);
@@ -146,6 +150,26 @@ await clearHeaders();
 await self.__FPS_APPLY_NETWORK__(chrome, persona);
 await updateBadge(persona);
 return { enabled: state.enabled !== false, active, hasPersona: !!persona };
+}
+function requestSync(dirty) {
+if (dirty) syncDirty = true;
+if (!syncPromise) {
+syncPromise = (async () => {
+do {
+syncDirty = false;
+await syncOnce();
+} while (syncDirty);
+})().finally(() => { syncPromise = null; });
+}
+return syncPromise;
+}
+function sync() {
+// Install and startup can request the same sync; do not apply it twice.
+return requestSync(false);
+}
+function syncAfterChange() {
+// A storage change during a sync must schedule one more pass.
+return requestSync(true);
 }
 async function loadCities() {
 try {
@@ -174,9 +198,9 @@ chrome.runtime.onInstalled.addListener(() => { sync().catch(() => {}); });
 chrome.runtime.onStartup.addListener(() => { sync().catch(() => {}); });
 chrome.storage.onChanged.addListener((changes, area) => {
 if (area !== 'local') return;
-const relevant = ['enabled', 'active', 'overrides', 'locks', 'schemaVersion'];
+const relevant = ['enabled', 'active', 'overrides', 'locks', 'imports', 'workspacePersonas'];
 if (!relevant.some((key) => key in changes)) return;
-sync().catch(() => {});
+syncAfterChange().catch(() => {});
 });
 chrome.webNavigation.onCommitted.addListener((details) => {
 if (details.frameId !== 0) return;
@@ -258,13 +282,41 @@ break;
 case 'deleteImported': {
 const state = await readState();
 const imports = { ...(state.imports || {}) };
-if (!imports[message.name]) {
+const workspacePersonas = { ...(state.workspacePersonas || {}) };
+if (!imports[message.name] && !workspacePersonas[message.name]) {
 sendResponse({ ok: false, error: 'only imported personas can be deleted here; baked ones live in personas.json (fps delete NAME)' });
 break;
 }
 delete imports[message.name];
-const remaining = [...Object.keys(imports)];
-await chrome.storage.local.set({ imports, active: remaining[0] || null });
+delete workspacePersonas[message.name];
+const remaining = [...Object.keys(imports), ...Object.keys(workspacePersonas)];
+await chrome.storage.local.set({ imports, workspacePersonas, active: remaining[0] || null });
+await sync();
+sendResponse({ ok: true, state: await stateSnapshot() });
+break;
+}
+case 'importWorkspace': {
+const errors = validateWorkspace(message.workspace);
+if (errors.length) {
+sendResponse({ ok: false, error: errors.join('; ') });
+break;
+}
+const current = await readState();
+const patch = applyWorkspace(message.workspace, current, message.mode || 'merge');
+await chrome.storage.local.set(patch);
+await sync();
+sendResponse({ ok: true, mode: message.mode || 'merge', state: await stateSnapshot() });
+break;
+}
+case 'clearLocalData': {
+await chrome.storage.local.set({
+overrides: {},
+locks: [],
+imports: {},
+workspacePersonas: {},
+active: null,
+enabled: true
+});
 await sync();
 sendResponse({ ok: true, state: await stateSnapshot() });
 break;

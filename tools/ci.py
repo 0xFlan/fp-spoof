@@ -1,0 +1,45 @@
+"""Single release/CI entrypoint.
+
+Run from the repository root:
+
+    python tools/ci.py
+
+It runs the Python suite, syntax-checks every shipped JavaScript file, audits
+the UI capability map, builds the release zip, and scans that artifact for
+credentials. Any failure exits non-zero.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+EXTENSION = ROOT / "extension"
+
+
+def run(label: str, command: list[str]) -> None:
+    print("== %s ==" % label, flush=True)
+    result = subprocess.run(command, cwd=str(ROOT))
+    if result.returncode != 0:
+        raise SystemExit("%s failed with exit %d" % (label, result.returncode))
+
+
+def main() -> int:
+    run("python tests", [sys.executable, "-m", "pytest", "-q", "-rs"])
+    for path in sorted((EXTENSION / "src").glob("*.js")):
+        run("node --check %s" % path.name, ["node", "--check", str(path)])
+    run("capability audit", [sys.executable, "tools/capability_audit.py"])
+    run("release build", [sys.executable, "tools/build_release.py"])
+    report = (ROOT / "dist" / "release.json").read_text(encoding="utf-8")
+    print(report)
+    zip_name = "fp-spoof-extension-%s.zip" % __import__("json").loads(report)["version"]
+    run("artifact secret scan", [sys.executable, "tools/secret_scan.py",
+                                 str(ROOT / "dist" / zip_name)])
+    print("CI passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

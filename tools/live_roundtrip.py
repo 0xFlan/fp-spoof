@@ -82,6 +82,10 @@ def page_values(session, url):
         " return { ua: navigator.userAgent, early: window.__EARLY__ || null,"
         "  screenX: screen.width, screenY: screen.height, dpr: devicePixelRatio,"
         "  tz: Intl.DateTimeFormat().resolvedOptions().timeZone,"
+        "  formatImplicit: new Intl.DateTimeFormat('en-US', {hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date('2024-01-15T12:00:00Z')),"
+        "  formatExplicit: new Intl.DateTimeFormat('en-US', {hour:'2-digit',minute:'2-digit',hour12:false,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}).format(new Date('2024-01-15T12:00:00Z')),"
+        "  dateImplicit: new Date('2024-01-15T12:00:00Z').toLocaleString('en-US', {hour:'2-digit',minute:'2-digit',hour12:false}),"
+        "  dateExplicit: new Date('2024-01-15T12:00:00Z').toLocaleString('en-US', {hour:'2-digit',minute:'2-digit',hour12:false,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone}),"
         "  renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null,"
         "  vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null,"
         "  seed: window.__FPS_PERSONA__ ? window.__FPS_PERSONA__.canvasSeed : null,"
@@ -132,6 +136,8 @@ def main():
             and observed["dpr"] == persona["pixelRatio"]
             and observed["tz"] == persona["timezone"]
             and observed["seed"] == persona["canvasSeed"]
+            and observed["formatImplicit"] == observed["formatExplicit"]
+            and observed["dateImplicit"] == observed["dateExplicit"]
             and "SwiftShader" not in str(observed["renderer"])
         )
         print("injected matches persona:", expected_ok)

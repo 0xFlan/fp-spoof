@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "fp-spoof",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local, offline browser fingerprint personas with deterministic canvas and audio noise.",
   "minimum_chrome_version": "111",
   "permissions": [
@@ -44,12 +44,14 @@
     "default_popup": "src/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
   "icons": {
     "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }

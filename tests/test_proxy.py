@@ -39,6 +39,18 @@ def test_percent_encoded_credentials_are_decoded():
     assert parsed["password"] == "p@ss"
 
 
+@pytest.mark.parametrize("bad", ["http://host:notaport", "http://host:99999"])
+def test_invalid_url_ports_are_refused_without_a_valueerror(bad):
+    with pytest.raises(net.ProxyError):
+        net.parse(bad)
+
+
+@pytest.mark.parametrize("bad", ["http://[::1", "http://[::1:8080", "http://host:80:90"])
+def test_malformed_urls_are_refused_without_a_valueerror(bad):
+    with pytest.raises(net.ProxyError):
+        net.parse(bad)
+
+
 @pytest.mark.parametrize(
     "bad",
     ["gopher://host:1", "host", "host:0", "host:70000", "http://:8080"],

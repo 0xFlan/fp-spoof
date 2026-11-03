@@ -33,8 +33,13 @@ class PipeCDP:
     # -- transport ---------------------------------------------------------
 
     def _send(self, payload: Dict[str, Any]) -> None:
+        data = json.dumps(payload).encode("utf-8") + b"\x00"
         try:
-            os.write(self._write_fd, json.dumps(payload).encode("utf-8") + b"\x00")
+            while data:
+                written = os.write(self._write_fd, data)
+                if written <= 0:
+                    raise OSError("the pipe accepted no bytes")
+                data = data[written:]
         except OSError as exc:
             raise CDPError("cannot write to the browser pipe: %s" % exc) from exc
 
@@ -43,10 +48,13 @@ class PipeCDP:
             remaining = deadline - time.time()
             if remaining <= 0:
                 raise CDPError("timed out waiting for a response")
-            ready, _, _ = select.select([self._read_fd], [], [], remaining)
-            if not ready:
-                raise CDPError("timed out waiting for a response")
-            chunk = os.read(self._read_fd, 1 << 16)
+            try:
+                ready, _, _ = select.select([self._read_fd], [], [], remaining)
+                if not ready:
+                    raise CDPError("timed out waiting for a response")
+                chunk = os.read(self._read_fd, 1 << 16)
+            except OSError as exc:
+                raise CDPError("browser debugging pipe failed: %s" % exc) from exc
             if not chunk:
                 raise CDPError("browser closed the debugging pipe")
             self._buffer += chunk

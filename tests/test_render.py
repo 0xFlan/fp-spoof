@@ -150,6 +150,9 @@ def popup(browser):
 @pytest.fixture(scope="module")
 def editor(browser):
     page = Page(browser, "src/options.html", 1280, 1200, "light")
+    # Secondary groups start collapsed. Open them so the layout and keyboard
+    # checks below inspect every control, just as the old flat page did.
+    page.eval("document.querySelectorAll('details.group').forEach((node) => { node.open = true; })")
     try:
         yield page
     finally:
@@ -202,6 +205,35 @@ def test_editor_bar_aligns_with_the_content_column(editor):
     assert abs(align["barLeft"] - align["railLeft"]) <= 1, "wordmark is not over the rail"
     assert abs(align["barRight"] - align["columnRight"]) <= 1, "bar does not end with the column"
     assert round(align["columnWidth"]) == 680
+
+
+def test_editor_secondary_groups_start_collapsed_and_jump_opens_them(browser):
+    """The long editor is condensed, but the section picker still reaches every group."""
+    page = Page(browser, "src/options.html", 1280, 1200, "light")
+    try:
+        states = page.eval("""[...document.querySelectorAll('details.group')].map((group) => ({
+          label: group.querySelector('summary').textContent.trim(),
+          open: group.open
+        }))""")
+        assert states == [
+            {"label": "Locale & location", "open": True},
+            {"label": "Device details", "open": False},
+            {"label": "Randomize & pins", "open": False},
+            {"label": "Profiles & applied", "open": False}
+        ], states
+
+        page.eval("""(() => {
+          const jump = document.querySelector('#section-jump');
+          jump.value = '#panel-screen';
+          jump.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        opened = page.eval("""(() => ({
+          open: document.querySelector('#panel-screen').closest('details').open,
+          value: document.querySelector('#section-jump').value
+        }))()""")
+        assert opened == {"open": True, "value": ""}, opened
+    finally:
+        page.close()
 
 
 def test_editor_type_scale(editor):
@@ -334,7 +366,8 @@ def test_provider_url_fills_fields_and_direct_mode_is_offered(editor):
     assert "socks5://10.0.0.5:1080" in data["proxy"], data
     assert "auth" in data["proxy"], data
     assert data["mode"] == "fixed_servers", data
-    assert "--proxy socks5://10.0.0.5:1080" in data["launch"], data
+    assert data["launch"].startswith("fps launch"), data
+    assert "relay automatic" in data["launch"], data
 
     editor.eval("""(() => {
       const select = document.querySelector('#proxy-mode');
@@ -650,6 +683,140 @@ def test_popup_pin_blocks_an_axis_shuffle(popup):
     time.sleep(0.5)
     moved = popup.eval("document.querySelector('#status').textContent")
     assert "Shuffled screen" in moved, moved
+
+
+def _reset_editor_storage(page):
+    page.eval("new Promise((resolve) => chrome.storage.local.clear(() => resolve(true)))")
+    page.session.cdp.call("Page.reload", {}, session_id=page.sid)
+    time.sleep(2.0)
+    page.eval("document.querySelectorAll('details.group').forEach((node) => { node.open = true; })")
+
+
+def test_editor_dirty_guard_and_undo_redo(browser):
+    page = Page(browser, "src/options.html", 1280, 1200, "light")
+    try:
+        _reset_editor_storage(page)
+        original = page.eval("document.querySelector('#screenX').value")
+        page.eval("""(() => {
+          const input = document.querySelector('#screenX');
+          input.value = String(Number(input.value) + 1);
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        assert page.eval("document.querySelector('#dirty').hidden") is False
+        assert page.eval("document.querySelector('#undo').disabled") is False
+        guard = page.eval("""(() => {
+          const event = new Event('beforeunload', { cancelable: true });
+          return !window.dispatchEvent(event);
+        })()""")
+        assert guard is True, "beforeunload did not block navigation"
+
+        active = page.eval("document.querySelector('.device[aria-current=\"true\"]').textContent")
+        page.eval("window.confirm = () => false")
+        page.eval("""(() => {
+          const other = [...document.querySelectorAll('.device')]
+            .find((node) => node.getAttribute('aria-current') !== 'true');
+          if (other) other.click();
+        })()""")
+        assert page.eval("document.querySelector('.device[aria-current=\"true\"]').textContent") == active
+
+        page.eval("window.confirm = () => true")
+        page.eval("document.querySelector('#discard').click()")
+        assert page.eval("document.querySelector('#dirty').hidden") is True
+        assert page.eval("document.querySelector('#screenX').value") == original
+
+        page.eval("""(() => {
+          const input = document.querySelector('#screenX');
+          input.value = String(Number(input.value) + 2);
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        page.eval("document.querySelector('#undo').click()")
+        assert page.eval("document.querySelector('#screenX').value") == original
+        page.eval("document.querySelector('#redo').click()")
+        assert page.eval("document.querySelector('#screenX').value") == str(int(original) + 2)
+    finally:
+        page.close()
+
+
+def test_proxy_credentials_are_masked_and_forgettable(browser):
+    page = Page(browser, "src/options.html", 1280, 1200, "light")
+    try:
+        _reset_editor_storage(page)
+        page.eval("""(() => {
+          document.querySelector('#proxy-url').value = 'http://alice:s3cret@10.0.0.5:8080';
+          document.querySelector('#proxy-paste').click();
+        })()""")
+        time.sleep(0.2)
+        fields = page.eval("""(() => ({
+          userType: document.querySelector('#proxy-username').type,
+          passType: document.querySelector('#proxy-password').type,
+          user: document.querySelector('#proxy-username').value,
+          password: document.querySelector('#proxy-password').value
+        }))()""")
+        assert fields == {"userType": "password", "passType": "password",
+                          "user": "alice", "password": "s3cret"}, fields
+
+        page.eval("document.querySelector('#proxy-forget').click()")
+        cleared = page.eval("""(() => ({
+          user: document.querySelector('#proxy-username').value,
+          password: document.querySelector('#proxy-password').value,
+          status: document.querySelector('#status').textContent
+        }))()""")
+        assert cleared["user"] == "" and cleared["password"] == "", cleared
+        assert "removed" in cleared["status"].lower(), cleared
+    finally:
+        page.close()
+
+
+def test_workspace_export_is_credential_free_and_malformed_import_is_safe(browser):
+    page = Page(browser, "src/options.html", 1280, 1200, "light")
+    try:
+        _reset_editor_storage(page)
+        page.eval("document.querySelector('#workspace-export').click()")
+        text = page.eval("document.querySelector('#workspace-text').value")
+        payload = json.loads(text)
+        assert payload["schema"] == "fp-spoof.workspace"
+        assert payload["version"] == 1
+        assert "password" not in text and "s3cret" not in text
+
+        page.eval("document.querySelector('#workspace-text').value = '{nope'")
+        page.eval("document.querySelector('#workspace-import').click()")
+        time.sleep(0.2)
+        status = page.eval("document.querySelector('#workspace-status').textContent")
+        assert "not valid JSON" in status, status
+
+        page.eval("document.querySelector('#workspace-text').value = %s" % json.dumps(text))
+        page.eval("document.querySelector('#workspace-mode').value = 'replace'")
+        page.eval("document.querySelector('#workspace-import').click()")
+        time.sleep(0.8)
+        status = page.eval("document.querySelector('#workspace-status').textContent")
+        assert "Imported workspace" in status, status
+    finally:
+        page.close()
+
+
+def test_clear_local_data_removes_edits_but_keeps_generated_personas(browser):
+    page = Page(browser, "src/options.html", 1280, 1200, "light")
+    try:
+        _reset_editor_storage(page)
+        page.eval("""(() => {
+          const input = document.querySelector('#screenX');
+          input.value = String(Number(input.value) + 1);
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          document.querySelector('#save').click();
+        })()""")
+        time.sleep(0.8)
+        page.eval("window.confirm = () => true")
+        page.eval("document.querySelector('#clear-local').click()")
+        time.sleep(0.8)
+        state = page.eval("new Promise((resolve) => chrome.storage.local.get(null, resolve))")
+        assert state.get("overrides") == {}
+        assert state.get("locks") == []
+        assert state.get("imports") == {}
+        assert state.get("workspacePersonas") == {}
+        status = page.eval("document.querySelector('#status').textContent")
+        assert "Cleared local" in status, status
+    finally:
+        page.close()
 
 
 def test_editor_section_pin_and_granular_shuffle(editor):
