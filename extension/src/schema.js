@@ -184,7 +184,7 @@ const socks = String(proxy.scheme || '').indexOf('socks') === 0;
 const auth = proxy.username || proxy.authRequired;
 return 'via ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port +
 (auth ? (socks ? ' (auth required \u2014 use fps relay)' : ' (auth required)') : '') +
-' \u00b7 WebRTC blocked';
+' \u00b7 STUN may reveal a public IP';
 }
 function isPlainObject(value) {
 return !!value && typeof value === 'object' && !Array.isArray(value);

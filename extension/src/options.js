@@ -285,7 +285,7 @@ el('geo-status').textContent = 'No coordinates set.';
 }
 }
 function describeProxy(proxy) {
-if (!proxy) return 'none \u2014 your real egress IP';
+if (!proxy) return 'none \u2014 the OS route decides egress';
 const mode = String(proxy.mode || 'fixed_servers');
 if (mode === 'system') return 'system / VPN \u2014 no proxy configured';
 if (mode === 'direct') return 'direct \u2014 system proxy ignored';
@@ -312,9 +312,9 @@ el('ro-launch').textContent = proxy && String(proxy.mode || 'fixed_servers') ===
 ? 'fps launch ' + (name || 'NAME') + (socksRelay ? ' (relay automatic)' :
 ' --proxy ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port)
 : 'fps launch ' + (name || 'NAME');
-el('ro-webrtc').textContent = proxy
-? 'restricted to the proxied path \u2014 no host candidates'
-: 'host candidates filtered \u2014 no local IP leak';
+el('ro-webrtc').textContent = mode === 'fixed_servers' && proxy && proxy.host && proxy.port
+? 'local/private host candidates filtered; non-proxied UDP blocked; STUN may reveal a public IP'
+: 'local/private host candidates filtered; STUN may reveal a public IP';
 }
 function renderForm() {
 if (!draft) return;
@@ -394,9 +394,12 @@ el('ap-seeds').textContent = draft.canvasSeed + ' / ' + draft.audioSeed;
 el('ap-overrides').textContent = patchCount
 ? patchCount + ' field' + (patchCount === 1 ? '' : 's') + ' over the baked persona'
 : 'none \u2014 exactly as generated';
-el('ap-egress').textContent = draft.proxy
+const appliedProxy = draft.proxy &&
+String(draft.proxy.mode || 'fixed_servers') === 'fixed_servers' &&
+draft.proxy.host && draft.proxy.port;
+el('ap-egress').textContent = appliedProxy
 ? draft.proxy.scheme + '://' + draft.proxy.host + ':' + draft.proxy.port + ' (via proxy)'
-: 'real egress IP (no proxy)';
+: 'OS route (no project proxy)';
 renderGeo();
 renderProxy();
 el('save').disabled = verdict.level === 'error';
@@ -549,8 +552,8 @@ return;
 }
 update('proxy', { mode });
 setStatus(mode === 'direct'
-? 'Direct routing saved \u2014 Chrome ignores the system proxy.'
-: 'System routing saved \u2014 an OS-level VPN now applies.');
+? 'Direct routing selected \u2014 Save to write it. Chrome then ignores the system proxy.'
+: 'System routing selected \u2014 Save to write it. An OS-level VPN then applies.');
 });
 el('proxy-paste').addEventListener('click', () => {
 const result = parseProxyUrl(el('proxy-url').value);
@@ -560,7 +563,7 @@ return;
 }
 update('proxy', result.proxy);
 el('proxy-url').value = '';
-setStatus('Proxy saved from URL \u2014 credentials stay in this browser profile.');
+setStatus('Proxy set from URL \u2014 Save to write it. Credentials stay in this browser profile.');
 });
 el('proxy-apply').addEventListener('click', () => {
 const result = normaliseProxy({
@@ -575,11 +578,11 @@ setStatus('Proxy: ' + result.error);
 return;
 }
 update('proxy', result.proxy);
-setStatus('Proxy saved \u2014 the IP row now names it. Reload pages to re-route them.');
+setStatus('Proxy set in this draft \u2014 Save to write it. Reload pages to re-route them.');
 });
 el('proxy-clear').addEventListener('click', () => {
 update('proxy', { mode: 'system' });
-setStatus('System routing \u2014 your OS route, including any VPN, applies.');
+setStatus('System routing selected \u2014 Save to write it. Your OS route, including any VPN, then applies.');
 });
 el('proxy-forget').addEventListener('click', () => {
 const proxy = draft && draft.proxy ? { ...draft.proxy } : null;

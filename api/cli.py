@@ -453,7 +453,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         print("screen   %sx%s @ %sx" % (persona.get("screenX"), persona.get("screenY"), persona.get("pixelRatio")))
         print("extension %s" % (extension_dir() if not args.no_extension else "(disabled)"))
         print("proxy    %s" % ("%s://%s:%s" % (proxy["scheme"], proxy["host"], proxy["port"])
-                                if proxy else "none (real egress IP)"))
+                                if proxy else "none (OS route)"))
         if getattr(args, "tls", False):
             from fpr.tlsbridge import TlsBridgeError, fingerprint_for
             print("tls      ja3proxy %s (starts only without --dry-run)"
@@ -868,7 +868,7 @@ def cmd_roll(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fps",
-        description="Generate and apply coherent browser-fingerprint personas offline.",
+        description="Facet: generate and apply coherent browser personas offline.",
     )
     sub = parser.add_subparsers(dest="command")
 

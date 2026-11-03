@@ -1,11 +1,14 @@
-# fp-spoof UI Council Decision
+# Facet UI Council Decision
 
 **Status:** accepted for the 0.4.0 pre-1.0 release
 
+**Product name:** Facet; the repository/distribution remain `fp-spoof` and the
+0.4.0 CLI remains `fps`.
+
 **Scope:** the Chrome/Edge extension UI and the hand-off to the `fps` CLI.
-**Not in scope:** rewriting the UI in this pass. This document records the
-decision and the real control surface so the next UI change has a stable
-reference.
+**Not in scope:** a layout rewrite in this pass. The copy defects identified
+below were corrected; this document still records the decision and the real
+control surface so the next UI change has a stable reference.
 
 The council was three distinct reviewer perspectives. They were asked to argue
 for a concrete interface, not to agree. Their conflicts are preserved below.
@@ -183,7 +186,7 @@ Generated device buttons and language chips are one dynamic group each.
 | `enabled` | `state.enabled`; `background.js` header/network sync | I |
 | `personas` | `state.active`; `active` is stored and applied by the worker | I |
 | `reroll` | `rerollCandidates()`; next whole persona, or seed rotation when only one fits | I |
-| `reshuffle` (label **New**) | `rerollCandidates()` with locks; next generated persona | I — but the current tooltip says “ignoring pins” while the code respects `state.locks`; that copy is wrong and needs a UI fix (**W**) |
+| `reshuffle` (label **New**) | `rerollCandidates()` with locks; next generated persona | I — tooltip now says “keeping pinned fields”; `reshuffle()` passes `state.locks` to `rerollCandidates()` |
 | `locks` (7 chips) | `state.locks` for `platform`, `browser`, `screen`, `hardware`, `locale`, `gpu`, `noise` | I |
 | `network-link` | Opens the advanced page at `#network` | I |
 | `quick-city` | `timezone` plus `geo` coordinates | I |
@@ -329,7 +332,7 @@ input.
 | `ro-ip` | Honest non-spoofable egress statement | I |
 | `ro-proxy`, `ro-bypass` | Resolved proxy description | I |
 | `ro-launch` | `fps launch` command for the route | I |
-| `ro-webrtc` | WebRTC policy description | I — copy currently says “no local IP leak”; the policy is real, but the copy must not imply public-IP hiding (**W** copy correction) |
+| `ro-webrtc` | WebRTC policy description | I — copy now says local/private host candidates are filtered, non-proxied UDP is blocked when proxied, and STUN may reveal a public IP |
 | `ro-tls` | Extension leaves ClientHello alone; optional `fps launch --tls` is CLI-only | I |
 | popup `verdict`, `summary`, `ip-note`, `quick-note` | Resolved persona/coherence/IP note | I |
 
@@ -371,18 +374,24 @@ These are product limits, not missing UI polish:
 - **Pre-1.0:** fp-spoof 0.4.0 is not a production anti-detect browser and makes
   no “anonymous” or “undetectable” claim.
 
-## 7. Implementation gaps found by this review
+## 7. Copy corrections and open gaps
 
-This pass did not change UI code. The following are deliberately recorded so
-the next UI change is not mistaken for a regression fix:
+This pass corrected the two copy defects identified above; the layout and
+control surface did not change.
 
-1. The popup **New** tooltip says it ignores pins, but `reshuffle()` passes
-   `state.locks` to `rerollCandidates()` and therefore respects pins. Correct
-   the label or behavior in a UI pass.
-2. `ro-webrtc` / `ipSummary()` copy says “no local IP leak” and “WebRTC
-   blocked”. The implementation only controls host candidates and the
-   non-proxied-UDP policy. Reword to “host candidates filtered; public IP may
-   still be exposed via STUN” in a UI pass.
+### Resolved copy corrections
+
+1. **Popup New tooltip.** Before: “Roll a whole new identity, ignoring pins.”
+   After: “Roll a whole new identity, keeping pinned fields.” `reshuffle()`
+   passes `state.locks` to `rerollCandidates()`, so the pins are honored.
+2. **WebRTC copy.** Before: `ro-webrtc` and `ipSummary()` said “no local IP
+   leak” and “WebRTC blocked”. After: the UI says local/private host candidates
+   are filtered, non-proxied UDP is blocked when a proxy is configured, and
+   STUN may still reveal a public IP. The patch never blocked public STUN
+   candidates, so the old copy overstated the policy.
+
+### Open gaps
+
 3. Platform/UA/touch are read-only, but screen/CPU/GPU remain constrained
    editable dropdowns. A hard-lock bundle is a future design, not a 0.4.0
    capability.

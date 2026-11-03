@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>fp-spoof — advanced</title>
+<title>Facet — advanced</title>
 <link rel="stylesheet" href="options.css">
 </head>
 <body>
 <header class="topbar">
 <div class="topbar-inner">
 <div>
-<h1>fp-spoof</h1>
+<h1>Facet</h1>
 <p class="sub">Advanced &mdash; author the persona field by field.</p>
 </div>
 <div class="topbar-actions">
@@ -55,8 +55,8 @@
 <h2>Identity <span class="tag derived-tag">derived</span></h2>
 <p class="note">
 The user agent, client-hint brands and platform key are generated from the
-device you picked. Editing them independently is how a profile becomes
-<em>more</em> detectable than untouched Chrome, so they are read-only here.
+device you picked. Editing them independently can make a profile easier to
+detect than untouched Chrome, so they are read-only here.
 </p>
 <dl class="readouts">
 <dt>user agent</dt><dd id="ro-ua"></dd>
@@ -73,7 +73,7 @@ device you picked. Editing them independently is how a profile becomes
 <div class="field">
 <label for="timezone">Timezone</label>
 <select id="timezone"></select>
-<em class="hint">The clock still shows your real local time; only the reported zone changes.</em>
+<em class="hint">The host clock's absolute time is unchanged; <code>Intl</code> and <code>Date.prototype.toLocale*</code> use the persona's zone.</em>
 </div>
 <div class="field field-stacked">
 <label>Languages</label>
@@ -199,16 +199,16 @@ far from it are flagged below rather than saved quietly.
 <div class="group-body">
 <section class="card" id="randomize">
 <h2>Randomize</h2>
-<p class="note">Shuffle one axis without touching the rest. Pinned sections are left alone, and nothing is written until you press Save.</p>
+<p class="note">The Screen, CPU, GPU, and Noise buttons each shuffle one group. <strong>Shuffle groups</strong> changes all four together. Pinned groups are left alone, and nothing is written until you press Save.</p>
 <div class="inline wrap">
-<button id="reroll-fields" type="button" class="secondary">Shuffle all</button>
+<button id="reroll-fields" type="button" class="secondary">Shuffle groups</button>
 <button id="shuffle-screen" type="button" class="secondary">Screen</button>
 <button id="shuffle-hardware" type="button" class="secondary">CPU</button>
 <button id="shuffle-graphics" type="button" class="secondary">GPU</button>
 <button id="shuffle-noise" type="button" class="secondary">Noise</button>
 </div>
 <p id="randomize-status" class="note" role="status"></p>
-<em class="hint">Reroll in the popup switches to another generated device; this reshuffles the current one, so its user agent still matches its screen and GPU.</em>
+<em class="hint">Reroll in the popup switches to another generated device; these buttons reshuffle the current one without changing its user agent or platform.</em>
 </section>
 <section class="card" id="pins">
 <h2>Pins <em class="hint">kept when you reroll</em></h2>
@@ -291,9 +291,10 @@ far from it are flagged below rather than saved quietly.
 <h2>Network</h2>
 <p class="note">
 An extension cannot change your egress IP, but it can route through a proxy you
-own. Point it at one here and the service worker applies it, with WebRTC
-restricted to the proxied path so the real local address cannot slip out over
-UDP. With no proxy, the IP row stays honest and unchanged.
+own. Point it at one here and save; the service worker applies it. Local/private
+host candidates are filtered. With a proxy, non-proxied UDP is also blocked.
+STUN can still reveal a public address. With no proxy, the IP row stays honest
+and unchanged.
 </p>
 <div class="field">
 <label for="proxy-mode">Route</label>
@@ -302,7 +303,7 @@ UDP. With no proxy, the IP row stays honest and unchanged.
 <option value="direct">Direct — ignore the system proxy</option>
 <option value="fixed_servers">Proxy server</option>
 </select>
-<em class="hint">A VPN is configured in the operating system, not here: pick System and it applies. Direct bypasses it.</em>
+<em class="hint">A VPN is configured in the operating system, not here: pick System and Save, and the OS route applies. Direct bypasses it.</em>
 </div>
 <div class="field field-stacked">
 <label>Tunnels on this machine</label>
@@ -348,16 +349,16 @@ UDP. With no proxy, the IP row stays honest and unchanged.
 </div>
 <em class="hint">Chrome cannot send credentials to a SOCKS proxy. For an authenticated SOCKS5 upstream, run <code>fps relay NAME</code> and use its loopback address here; <code>fps launch NAME</code> starts the same relay automatically.</em>
 <div class="inline wrap">
-<button id="proxy-apply" type="button" class="secondary">Save proxy</button>
+<button id="proxy-apply" type="button" class="secondary">Set proxy</button>
 <button id="proxy-forget" type="button" class="secondary">Forget credentials</button>
 <button id="proxy-clear" type="button" class="secondary">System / VPN</button>
 </div>
 <dl class="readouts">
 <dt>egress IP</dt><dd id="ro-ip">not spoofable — needs a proxy or VPN</dd>
-<dt>proxy</dt><dd id="ro-proxy">none — your real egress IP</dd>
+<dt>proxy</dt><dd id="ro-proxy">none — the OS route decides egress</dd>
 <dt>bypass</dt><dd id="ro-bypass">—</dd>
 <dt>per-run</dt><dd><code id="ro-launch">fps launch NAME</code></dd>
-<dt>WebRTC</dt><dd id="ro-webrtc">host candidates filtered — no local IP leak</dd>
+<dt>WebRTC</dt><dd id="ro-webrtc">local/private host candidates filtered — STUN may reveal a public IP</dd>
 <dt>TLS / JA3</dt><dd id="ro-tls">extension leaves the ClientHello unchanged; <code>fps launch --tls NAME</code> can use the optional local bridge</dd>
 </dl>
 </section>

@@ -1,6 +1,10 @@
-# fp-spoof
+# Facet
 
-fp-spoof makes one browser look like many different devices. It creates
+**Product name:** Facet. The repository and Python distribution remain
+`fp-spoof`, and the 0.4.0 CLI remains `fps`; the competitive and naming decision
+is in [`docs/COMPETITIVE-COUNCIL.md`](docs/COMPETITIVE-COUNCIL.md).
+
+Facet makes one browser look like many different devices. It creates
 "personas": sets of values that a real device reports to websites. It stores the
 personas in a local database. It can apply a persona in two ways:
 
@@ -52,14 +56,14 @@ The values must agree with each other. For example:
 - an iPhone persona does not report the Windows platform string;
 - a 4K screen does not come with a 1366-pixel-wide viewport.
 
-fp-spoof changes two layers:
+Facet changes two layers:
 
 - **JavaScript values** that a page can read, such as `navigator.userAgent`,
   `screen.width`, `Intl.DateTimeFormat`, and WebGL renderer strings;
 - **HTTP request headers**, such as `User-Agent`, `Accept-Language`, and
   `sec-ch-ua`.
 
-By default, fp-spoof does **not** change TLS. A TLS ClientHello is created below
+By default, Facet does **not** change TLS. A TLS ClientHello is created below
 the extension boundary. The launcher has an optional local uTLS bridge
 (`fps launch --tls`) for changing it through `ja3proxy`; the extension and a
 plain `fps launch` leave TLS alone. Section 11.3 explains the bridge and its
@@ -240,9 +244,10 @@ A section picker at the top jumps to any card and opens the group that contains
 it. **Identity**, **Locale & location**, **Coherence** and **Network** stay
 visible; **Device details**, **Randomize & pins**, and **Profiles & applied**
 start collapsed. Each card has its own **Pin** button. The **Randomize** card can
-shuffle all fields or one group: **Screen**, **CPU**, **GPU**, or **Noise**. A
-shuffle copies values from another generated device on the same operating
-system. It skips pinned groups. Shuffles are not saved until you click **Save**.
+change the four device groups — **Screen**, **CPU**, **GPU**, and **Noise** —
+together or one at a time. Screen/CPU/GPU shuffles copy values from another
+generated device, preferring the same operating system; Noise rotates the seeded noise.
+Pinned groups are skipped. Shuffles are not saved until you click **Save**.
 
 While you edit, **Unsaved changes** appears in the toolbar. **Undo** and
 **Redo** step through field edits and shuffles; **Discard** restores the saved
@@ -252,11 +257,12 @@ discarding them.
 ### 5.4 Pins and rerolls
 
 Pins control what a reroll may change. For example, pin **OS** and
-**Language / TZ**. Reroll then creates new devices inside that envelope. It does
-not shuffle every field at once.
+**Language / TZ**. Reroll then switches to another generated device inside that
+envelope. It does not shuffle every field at once.
 
-If the pins leave only the current persona, reroll changes its noise seeds
-instead of doing nothing.
+If the pins leave only the current persona, reroll rotates its noise seeds
+unless **Noise** is also pinned; in that case it leaves the persona unchanged
+and says so.
 
 The popup buttons and the advanced page section buttons use the same stored pin
 list. If you unpin a field in one place, it is unpinned in the other.
@@ -370,7 +376,7 @@ Set `FPSPOOF_CHROME=/path/to/binary` to choose a browser.
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
 | TLS, JA3, HTTP/2 fingerprint | no | optional local uTLS bridge (`--tls`) |
-| WebRTC local IP leak | host candidates filtered | filtered, and UDP is blocked when a proxy is set |
+| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set; STUN may still reveal a public IP |
 | `navigator.geolocation` | yes (the zone's city) | yes |
 | `navigator.connection`, `screen.orientation` | yes | yes |
 | Public IP and reverse DNS | no; use a proxy | no; use a proxy |
@@ -421,7 +427,7 @@ There were no skips.
 | Extension, edge-linux-0000 | `fps verify --extension --name edge-linux-0000` | **30/30** |
 | Live export, import, re-export | `python tools/live_roundtrip.py` | **0 field differences** |
 | Popup to launcher, all routes | `python tools/gui_roundtrip.py` | **31/31**, HTTP proxy, SOCKS5, and direct routes observed |
-| Full suite, clean store | `pytest -q` | **220 passed**, no skips |
+| Full suite, clean store | `pytest -q` | **221 passed**, no skips |
 | Wheel in a fresh venv | `pip install` wheel; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
 | Sdist in a fresh venv | `pip install` sdist; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
 | Headful, launcher | `fps verify --headful` | **31/31** |
@@ -589,8 +595,9 @@ The editor offers the same three routes and a **Provider URL** field. Paste
 also has a scheme selector: `http`, `https`, `socks4`, or `socks5`.
 
 In the extension, a proxy uses `chrome.proxy.settings` in `fixed_servers` mode.
-It also sets `webRTCIPHandlingPolicy` to `disable_non_proxied_udp`, so UDP
-cannot carry the real address around the proxy. For HTTP and HTTPS proxies,
+It also sets `webRTCIPHandlingPolicy` to `disable_non_proxied_udp`, so
+non-proxied UDP cannot carry the real address around the proxy. STUN can still
+reveal a public address. For HTTP and HTTPS proxies,
 credentials are answered only for proxy challenges (`isProxy`). A site's own
 `401` response never receives them. Chrome's proxy stack cannot authenticate to
 SOCKS, so the SOCKS options carry no credentials.
@@ -636,8 +643,8 @@ What happens:
 - The launcher computes the SPKI pin of the bridge leaf certificate and passes
   `--ignore-certificate-errors-spki-list` to Chrome. The exception is scoped to
   that leaf; Chrome's normal certificate checks stay on for other sites.
-- QUIC is disabled, because HTTP/3 would bypass the proxy. WebRTC uses the
-  proxied path.
+- QUIC is disabled, because HTTP/3 would bypass the proxy. WebRTC's
+  non-proxied UDP is disabled.
 - Chrome/Edge personas use the `chrome@131` uTLS profile. Safari uses
   `safari@16.0`, and iOS uses `ios@14`. `--tls-fingerprint` overrides the
   profile.
@@ -682,16 +689,18 @@ fps egress chrome-windows-0000   # observed IP compared with the persona
 
 `fps egress` asks ipinfo.io for your public IP once, when you run it. It
 compares the returned city with the persona's coordinates, prints the distance,
-and says clearly when a persona without a proxy is showing your real connection.
+and says clearly when a persona without a proxy is using the OS egress rather than a proxy.
 The request goes to a third party. That is why it is opt-in. `--endpoint`
 accepts another compatible JSON service, including one you host.
 
 ### 11.5 WebRTC and connection values
 
 `navigator.connection` (`effectiveType`, `downlink`, `rtt`, `saveData`) and
-`screen.orientation` follow the persona. ICE host candidates are removed from
-`RTCPeerConnection`, so the local network address does not leak over WebRTC even
-without a proxy.
+`screen.orientation` follow the persona. ICE candidates that expose `.local` or
+private network addresses are filtered from `RTCPeerConnection`, so the local
+network address does not leak over WebRTC even without a proxy. Public STUN
+candidates are not filtered; a peer can still learn the public address through
+STUN.
 
 ## 12. Limits
 
@@ -702,10 +711,11 @@ without a proxy.
   separate signals. The bridge is not available in the extension and is not a
   full anti-detect browser.
 - **WebRTC can still reveal a public address through STUN.** The patch filters
-  host candidates. A proxy also blocks non-proxied UDP. A peer can still learn
-  your public address through STUN; that is what STUN does.
+  local/private host candidates. A proxy also blocks non-proxied UDP. A peer
+  can still learn your public address through STUN; that is what STUN does.
 - **A public IP, reverse DNS, and ISP metadata cannot come from the browser.**
-  A proxy is the only control, and it is opt-in.
+  A proxy or an OS-level VPN is the control; this project configures only the
+  proxy, and it is opt-in.
 - **What the egress tests prove:** `tests/test_egress.py` starts a local HTTP
   proxy. It launches Chrome with the extension and a persona that points at the
   proxy. It observes the request arrive at the proxy, including a request for a
@@ -744,8 +754,9 @@ without a proxy.
   prove that a tunnel carries traffic. `fps egress` observes that, and its
   lookup goes to a third party that can log it.
 - **Font enumeration, `BatteryManager`, and `getBattery()` are not changed.**
-- **`Date.prototype.toString()` uses the host timezone.** Only
-  `Intl.DateTimeFormat` and `getTimezoneOffset` follow the persona.
+- **`Date.prototype.toString()` uses the host timezone.**
+  `Intl.DateTimeFormat`, `Date.prototype.toLocale*`, and `getTimezoneOffset`
+  follow the persona.
 - **Branded Chrome 137 and later ignore `--load-extension`.** `fps launch`
   works around this by mounting the unpacked extension over CDP with
   `Extensions.loadUnpacked`. If that API is unavailable, the browser still
@@ -776,7 +787,7 @@ Package size, measured with `python tools/bench_package.py`:
 
 ```
 extension                157.1 KB raw   46.3 KB gzip   19 files
-repository total         645.7 KB raw   205.8 KB gzip  93 files
+repository total         668.0 KB raw   214.6 KB gzip  94 files
 persona mirror           10.6 KB (2% of the total), 8 personas
 ```
 
@@ -906,7 +917,7 @@ Use it on systems you own or have permission to test.
 
 ## 18. License
 
-fp-spoof is released under the MIT License. See [`LICENSE`](LICENSE).
+Facet is released under the MIT License. See [`LICENSE`](LICENSE).
 
 The optional TLS bridge uses [`ja3proxy`](https://github.com/LyleMi/ja3proxy),
 which is also MIT-licensed. It is installed separately and is not bundled in

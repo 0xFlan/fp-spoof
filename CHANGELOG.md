@@ -44,6 +44,12 @@
 - Added the three-reviewer UI council decision, conflict record, and verified
   control-by-control GUI map in `docs/UI-COUNCIL.md`, including honest IP,
   WebRTC, TLS/JA3, font, and HTTP/2 limits.
+- Corrected user-facing WebRTC and proxy copy: local/private host candidates
+  are filtered, STUN can still reveal a public IP, proxy edits are drafts until
+  Save, and the New tooltip now says pins are kept.
+- Adopted **Facet** as the product name and documented the competitive council
+  and name decision; the `fp-spoof` repository/distribution and `fps` CLI stay
+  compatible for 0.4.0.
 - Security audit: owner-only database/workspace permissions, text-only popup
   rendering for imported personas, case-insensitive and username-only
   credential redaction, authenticated SOCKS5 TLS-bridge relay, and removal of

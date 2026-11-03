@@ -248,6 +248,27 @@ def test_ip_is_shown_as_a_limit_not_a_setting():
         assert "not spoofable" in html, relative
 
 
+def test_user_facing_claims_match_webrtc_proxy_and_pin_behavior():
+    popup = (EXTENSION / "src" / "popup.html").read_text()
+    options_html = (EXTENSION / "src" / "options.html").read_text()
+    options_js = (EXTENSION / "src" / "options.js").read_text()
+    schema = (EXTENSION / "src" / "schema.js").read_text()
+
+    assert "ignoring pins" not in popup.lower()
+    assert "keeping pinned fields" in popup
+    for text in (popup, options_html, options_js, schema):
+        assert "WebRTC blocked" not in text
+        assert "no local IP leak" not in text
+    assert "STUN" in options_html
+    assert "STUN" in options_js
+    assert "STUN" in schema
+    assert "Save proxy" not in options_html
+    assert "Proxy saved" not in options_js
+    assert "Direct routing saved" not in options_js
+    assert "Shuffle all" not in options_html
+    assert "Shuffle groups" in options_html
+
+
 HARNESS = r"""import {
   derived, mergePersona, diffPersona, check, summarise, effectiveActive,
   rerollCandidates, nextInCycle, rotateSeeds, geoProblems, normaliseProxy,

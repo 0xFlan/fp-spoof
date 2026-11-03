@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "fp-spoof",
+  "name": "Facet",
   "version": "0.4.0",
-  "description": "Local, offline browser fingerprint personas with deterministic canvas and audio noise.",
+  "description": "Local, offline browser personas with deterministic canvas and audio noise.",
   "minimum_chrome_version": "111",
   "permissions": [
     "storage",
@@ -40,7 +40,7 @@
     "open_in_tab": true
   },
   "action": {
-    "default_title": "fp-spoof",
+    "default_title": "Facet",
     "default_popup": "src/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
