@@ -20,6 +20,8 @@ check(proxyValue({ mode: 'direct' }).mode === 'direct', 'direct mode must be exp
 check(webrtcPolicy({ mode: 'direct' }) === 'default', 'direct keeps the browser default policy');
 check(webrtcPolicy({ mode: 'system' }) === 'default', 'system keeps the browser default policy');
 check(webrtcPolicy({ host: 'h', port: 1 }) === 'disable_non_proxied_udp', 'a proxy must restrict UDP');
+check(webrtcPolicy({ host: 'h', port: 1 }, { webrtcPolicy: 'filter' }) === 'disable_non_proxied_udp', 'the default guard must restrict UDP');
+check(webrtcPolicy({ host: 'h', port: 1 }, { webrtcPolicy: 'off' }) === 'default', 'off must disable the proxy UDP policy');
 check(proxyAuth({ host: 'h', port: 1 }) === null, 'no credentials when none were set');
 
 const listeners = [];

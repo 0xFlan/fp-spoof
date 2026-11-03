@@ -109,6 +109,7 @@ class Session:
         extension_error: Optional[str] = None,
         relay: Optional[Socks5Relay] = None,
         bridge: Optional[TlsBridge] = None,
+        keep_profile: bool = False,
     ) -> None:
         self.process = process
         self.cdp = cdp
@@ -118,6 +119,7 @@ class Session:
         self.extension_error = extension_error
         self.relay = relay
         self.bridge = bridge
+        self.keep_profile = keep_profile
         # Result of running the extension's own network module against the real
         # chrome APIs, when one was applied. None means it was not reachable.
         self.extension_network: Optional[Dict[str, Any]] = None
@@ -240,19 +242,24 @@ class Session:
             except subprocess.TimeoutExpired:
                 pass
         self.cdp.close()
-        shutil.rmtree(self.profile_dir, ignore_errors=True)
+        if not self.keep_profile:
+            shutil.rmtree(self.profile_dir, ignore_errors=True)
         if self.bridge is not None:
             self.bridge.close()
         if self.relay is not None:
             self.relay.close()
 
 
-def proxy_args(proxy: Optional[Dict[str, Any]]) -> List[str]:
+def proxy_args(
+    proxy: Optional[Dict[str, Any]],
+    persona: Optional[Dict[str, Any]] = None,
+) -> List[str]:
     """Chrome flags for a persona proxy.
 
     Pure on purpose: the flag list can be asserted without starting a browser,
     and the command line is the only place the launcher can affect the egress
-    address at all.
+    address at all.  The WebRTC guard is a persona choice, so ``off`` must also
+    remove the browser-level non-proxied-UDP block.
     """
     try:
         payload = net.parse(proxy)
@@ -266,10 +273,13 @@ def proxy_args(proxy: Optional[Dict[str, Any]]) -> List[str]:
         return ["--no-proxy-server"]
     if not payload.get("host") or not payload.get("port"):
         return []
-    return [
+    flags = [
         "--proxy-server=%s://%s:%s" % (payload["scheme"], payload["host"], payload["port"]),
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     ]
+    guard = not persona or str(persona.get("webrtcPolicy") or "filter").lower() != "off"
+    if guard:
+        flags.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    return flags
 
 
 def launch(
@@ -282,6 +292,10 @@ def launch(
     proxy: Optional[Dict[str, Any]] = None,
     tls: bool = False,
     tls_fingerprint: Optional[str] = None,
+    profile_dir: Optional[str] = None,
+    keep_profile: bool = False,
+    apply_persona: bool = True,
+    emulate_timezone: bool = True,
 ) -> Session:
     """Start a browser and apply ``persona`` to it.
 
@@ -295,8 +309,11 @@ def launch(
     if not Path(binary).exists():
         raise LaunchError("browser binary not found: %s" % binary)
 
-    source = patch_source(persona)
-    profile_dir = tempfile.mkdtemp(prefix="fpspoof-profile-")
+    source = patch_source(persona) if apply_persona else None
+    if profile_dir is None:
+        profile_dir = tempfile.mkdtemp(prefix="fpspoof-profile-")
+    else:
+        Path(profile_dir).mkdir(parents=True, exist_ok=True)
     effective_persona = persona
     local_proxy = proxy
     relay: Optional[Socks5Relay] = None
@@ -321,7 +338,8 @@ def launch(
             effective_persona = dict(persona)
             effective_persona["proxy"] = local_proxy
     except (TlsBridgeError, SocksRelayError, OSError) as exc:
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        if not keep_profile:
+            shutil.rmtree(profile_dir, ignore_errors=True)
         if bridge is not None:
             bridge.close()
         if relay is not None:
@@ -353,9 +371,9 @@ def launch(
         "--use-mock-keychain",
         "--lang=%s" % ((persona.get("languagesZ") or ["en-US"])[0]),
     ]
-    args.extend(proxy_args(local_proxy))
+    args.extend(proxy_args(local_proxy, effective_persona))
     if bridge is not None:
-        args.extend(bridge.chrome_args())
+        args.extend(bridge.chrome_args(effective_persona.get("webrtcPolicy")))
     if headless:
         args.append("--headless=new")
     args.extend(extra_args)
@@ -377,7 +395,8 @@ def launch(
         os.close(out_write)
         os.close(cmd_write)
         os.close(out_read)
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        if not keep_profile:
+            shutil.rmtree(profile_dir, ignore_errors=True)
         if bridge is not None:
             bridge.close()
         if relay is not None:
@@ -392,7 +411,8 @@ def launch(
     except CDPError as exc:
         process.kill()
         cdp.close()
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        if not keep_profile:
+            shutil.rmtree(profile_dir, ignore_errors=True)
         if bridge is not None:
             bridge.close()
         if relay is not None:
@@ -433,44 +453,46 @@ def launch(
         cdp.call("Page.enable", session_id=session_id)
         cdp.call("Runtime.enable", session_id=session_id)
 
-        cdp.call(
-            "Emulation.setUserAgentOverride",
-            {
-                "userAgent": persona.get("ua") or "",
-                "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
-                "platform": persona.get("platformKey") or "Win32",
-                "userAgentMetadata": user_agent_metadata(persona),
-            },
-            session_id=session_id,
-        )
-        cdp.call(
-            "Emulation.setDeviceMetricsOverride",
-            {
-                "width": int(persona.get("screenX") or 1920),
-                "height": int(persona.get("screenY") or 1080),
-                "deviceScaleFactor": float(persona.get("pixelRatio") or 1.0),
-                "mobile": bool((persona.get("userAgentData") or {}).get("mobile")),
-                "screenWidth": int(persona.get("screenX") or 1920),
-                "screenHeight": int(persona.get("screenY") or 1080),
-            },
-            session_id=session_id,
-        )
-        if persona.get("timezone"):
-            cdp.call("Emulation.setTimezoneOverride", {"timezoneId": persona["timezone"]}, session_id=session_id)
-        if persona.get("languagesZ"):
-            cdp.call("Emulation.setLocaleOverride", {"locale": persona["languagesZ"][0]}, session_id=session_id)
-        cdp.call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            {"source": source},
-            session_id=session_id,
-        )
+        if apply_persona:
+            cdp.call(
+                "Emulation.setUserAgentOverride",
+                {
+                    "userAgent": persona.get("ua") or "",
+                    "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
+                    "platform": persona.get("platformKey") or "Win32",
+                    "userAgentMetadata": user_agent_metadata(persona),
+                },
+                session_id=session_id,
+            )
+            cdp.call(
+                "Emulation.setDeviceMetricsOverride",
+                {
+                    "width": int(persona.get("screenX") or 1920),
+                    "height": int(persona.get("screenY") or 1080),
+                    "deviceScaleFactor": float(persona.get("pixelRatio") or 1.0),
+                    "mobile": bool((persona.get("userAgentData") or {}).get("mobile")),
+                    "screenWidth": int(persona.get("screenX") or 1920),
+                    "screenHeight": int(persona.get("screenY") or 1080),
+                },
+                session_id=session_id,
+            )
+            if persona.get("timezone") and emulate_timezone:
+                cdp.call("Emulation.setTimezoneOverride", {"timezoneId": persona["timezone"]}, session_id=session_id)
+            if persona.get("languagesZ"):
+                cdp.call("Emulation.setLocaleOverride", {"locale": persona["languagesZ"][0]}, session_id=session_id)
+            cdp.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": source},
+                session_id=session_id,
+            )
     except CDPError as exc:
         try:
             cdp.call("Browser.close", timeout=3)
         except CDPError:
             process.kill()
         cdp.close()
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        if not keep_profile:
+            shutil.rmtree(profile_dir, ignore_errors=True)
         if bridge is not None:
             bridge.close()
         if relay is not None:
@@ -478,7 +500,7 @@ def launch(
         raise LaunchError("could not configure the browser: %s" % exc) from exc
 
     session = Session(process, cdp, profile_dir, session_id, extension_id, extension_error,
-                      relay=relay, bridge=bridge)
+                      relay=relay, bridge=bridge, keep_profile=keep_profile)
 
     # When the extension is mounted, its own module is what decides the route:
     # a proxy stored on a *different* persona must not fight the one just

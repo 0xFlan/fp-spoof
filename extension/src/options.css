@@ -146,6 +146,40 @@ font-size: 11px;
 line-height: 1.45;
 color: var(--muted);
 }
+.rail-action {
+display: block;
+width: 100%;
+margin-top: 10px;
+padding: 7px 9px;
+border-radius: 8px;
+background: var(--surface);
+color: var(--accent);
+font-size: 12px;
+text-align: center;
+}
+.rail-action:hover { background: var(--surface-hover); color: var(--accent-press); }
+.rail-action:disabled { color: var(--muted); }
+.roll-scope {
+display: flex;
+flex-wrap: wrap;
+gap: 8px 18px;
+margin: 0 0 10px;
+padding: 0;
+border: 0;
+}
+.roll-scope legend {
+width: 100%;
+margin-bottom: 2px;
+font-size: 12px;
+color: var(--muted);
+}
+.roll-scope label {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+font-size: 13px;
+}
+.roll-scope input { accent-color: var(--accent); }
 main { display: grid; gap: 40px; min-width: 0; }
 .jump {
 position: sticky;

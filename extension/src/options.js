@@ -123,11 +123,31 @@ button.textContent = (PLATFORM_LABEL[persona.platform] || persona.platform) + ' 
 (BROWSER_LABEL[persona.browser] || persona.browser);
 const small = document.createElement('small');
 const customised = (state.overrides || {})[id];
-small.textContent = (customised ? 'customised \u00b7 ' : '') + id;
+const active = id === state.active;
+small.textContent = (active ? 'active \u00b7 ' : '') +
+(customised ? 'customised \u00b7 ' : '') + id;
 button.appendChild(small);
 button.addEventListener('click', () => pick(id));
 list.appendChild(button);
 }
+renderActive();
+}
+function renderActive() {
+const button = el('activate');
+const note = el('active-note');
+if (!button) return;
+if (!name) {
+button.disabled = true;
+button.textContent = 'Use for spoofing';
+if (note) note.textContent = 'No device selected.';
+return;
+}
+const active = name === state.active;
+button.disabled = active;
+button.textContent = active ? 'Active for spoofing' : 'Use for spoofing';
+if (note) note.textContent = active
+? 'Active device: ' + name
+: 'Selected for editing: ' + name + '. Use the button to make it active.';
 }
 function renderLocks() {
 const box = el('locks');
@@ -296,7 +316,9 @@ return proxy.scheme + '://' + proxy.host + ':' + proxy.port +
 function renderProxy() {
 const proxy = draft.proxy || null;
 const mode = proxy ? String(proxy.mode || 'fixed_servers') : 'system';
+const guard = String(draft.webrtcPolicy || 'filter') !== 'off';
 el('proxy-mode').value = mode;
+el('webrtc-policy').value = guard ? 'filter' : 'off';
 el('proxy-scheme').value = proxy && proxy.scheme ? proxy.scheme : 'http';
 el('proxy-host').value = proxy && proxy.host ? proxy.host : '';
 el('proxy-port').value = proxy && proxy.port ? proxy.port : '';
@@ -312,9 +334,13 @@ el('ro-launch').textContent = proxy && String(proxy.mode || 'fixed_servers') ===
 ? 'fps launch ' + (name || 'NAME') + (socksRelay ? ' (relay automatic)' :
 ' --proxy ' + proxy.scheme + '://' + proxy.host + ':' + proxy.port)
 : 'fps launch ' + (name || 'NAME');
-el('ro-webrtc').textContent = mode === 'fixed_servers' && proxy && proxy.host && proxy.port
-? 'local/private host candidates filtered; non-proxied UDP blocked; STUN may reveal a public IP'
-: 'local/private host candidates filtered; STUN may reveal a public IP';
+if (!guard) {
+el('ro-webrtc').textContent = 'guard off \u2014 local/private ICE candidates and non-proxied UDP are not filtered; STUN may reveal a public IP';
+} else if (mode === 'fixed_servers' && proxy && proxy.host && proxy.port) {
+el('ro-webrtc').textContent = 'local/private host candidates filtered; non-proxied UDP blocked with this proxy; STUN may reveal a public IP';
+} else {
+el('ro-webrtc').textContent = 'local/private host candidates filtered; no proxy configured, so UDP is not additionally blocked; STUN may reveal a public IP';
+}
 }
 function renderForm() {
 if (!draft) return;
@@ -362,7 +388,8 @@ const banner = el('banner');
 const editable = !!(state.overrides || {})[name];
 if (verdict.level === 'error') {
 banner.className = 'banner error';
-banner.textContent = verdict.text + ' \u2014 a real browser cannot report this. Fix before saving.';
+const first = hits.slice(0, 2).map((p) => p.field + ': ' + p.message).join('; ');
+banner.textContent = verdict.text + ' \u2014 ' + first + '. Fix before saving.';
 } else if (verdict.level === 'warn') {
 banner.className = 'banner warn';
 banner.textContent = verdict.text + ' \u2014 allowed, but a detector may notice.';
@@ -409,6 +436,21 @@ function update(key, value) {
 setDraft(derived({ ...draft, [key]: value }));
 if (key === 'deviceMemory') renderMemoryOptions();
 refresh();
+}
+function setTimezone(zone) {
+if (!draft) return;
+const entry = cities && cities[zone];
+const next = { ...draft, timezone: zone };
+if (entry) {
+next.geo = { ...entry, accuracy: (draft.geo && draft.geo.accuracy) || entry.accuracy };
+}
+setDraft(derived(next));
+if (entry) el('geo-place').value = zone;
+renderGeo();
+refresh();
+setStatus(entry
+? 'Timezone ' + zone + '; coordinates moved to ' + entry.city + '.'
+: 'Timezone ' + zone + '; no catalog city, coordinates left unchanged.');
 }
 function pick(id, force = false) {
 if (!force && id !== name && isDirty() && !confirmDiscard()) return false;
@@ -480,7 +522,7 @@ if (group) group.open = true;
 target.scrollIntoView({ block: 'start' });
 event.target.value = '';
 });
-el('timezone').addEventListener('change', (event) => update('timezone', event.target.value));
+el('timezone').addEventListener('change', (event) => setTimezone(event.target.value));
 el('language-push').addEventListener('click', () => {
 const tag = el('language-add').value;
 const languages = draft.languagesZ || [];
@@ -543,6 +585,12 @@ el('timezone').value = near.timezone;
 renderGeo();
 refresh();
 setStatus('Snapped to ' + near.entry.city + ' (' + near.timezone + ').');
+});
+el('webrtc-policy').addEventListener('change', (event) => {
+update('webrtcPolicy', event.target.value);
+setStatus(event.target.value === 'off'
+? 'WebRTC leak guard off in this draft \u2014 Save to write it. Local/private candidates may be exposed.'
+: 'WebRTC leak guard on in this draft \u2014 Save to write it.');
 });
 el('proxy-mode').addEventListener('change', () => {
 const mode = el('proxy-mode').value;
@@ -668,6 +716,20 @@ setStatus('Discarded unsaved edits.');
 document.querySelectorAll('[data-lock]').forEach((button) => {
 button.addEventListener('click', () => toggleLock(button.dataset.lock));
 });
+el('activate').addEventListener('click', async () => {
+if (!name || name === state.active) return;
+await persist({ active: name });
+await send({ type: 'applyNow' });
+renderDevices();
+setStatus(name + ' is now the active persona. Headers are live; reload pages for the JavaScript side.');
+});
+function selectedRollGroups() {
+return ['screen', 'hardware', 'gpu', 'noise'].filter((group) => {
+const node = el('roll-' + group);
+return !node || node.checked;
+});
+}
+el('roll-selected').addEventListener('click', () => applyShuffle(selectedRollGroups()));
 el('reroll-fields').addEventListener('click', () => applyShuffle(['screen', 'hardware', 'gpu', 'noise']));
 el('shuffle-screen').addEventListener('click', () => applyShuffle(['screen']));
 el('shuffle-hardware').addEventListener('click', () => applyShuffle(['hardware']));

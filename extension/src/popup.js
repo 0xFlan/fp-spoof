@@ -28,6 +28,8 @@ const verdict = el('verdict');
 const summary = el('summary');
 const status = el('status');
 const quickNote = el('quick-note');
+const tuneNote = el('tune-note');
+const firstRun = el('first-run');
 let mirror = { personas: {}, default: null };
 let state = null;
 let cities = null;
@@ -46,6 +48,7 @@ return (PLATFORM_LABEL[p.platform] || p.platform) + ' \u00b7 ' +
 function renderPersonas() {
 const names = Object.keys(mirror.personas);
 personaSelect.innerHTML = '';
+if (firstRun) firstRun.hidden = !!names.length;
 if (!names.length) {
 const option = document.createElement('option');
 option.value = '';
@@ -121,6 +124,57 @@ el('quick-host').value = proxy && proxy.host ? proxy.host : '';
 el('quick-port').value = proxy && proxy.port ? proxy.port : '';
 quickNote.textContent = persona ? ipSummary(persona) : '';
 }
+function fillTuneSelect(node, choices, current) {
+if (!node) return;
+node.innerHTML = '';
+const seen = new Set();
+for (const choice of choices) {
+if (seen.has(choice.value)) continue;
+seen.add(choice.value);
+const option = document.createElement('option');
+option.value = choice.value;
+option.textContent = choice.label;
+node.appendChild(option);
+}
+if (!seen.has(current)) {
+const option = document.createElement('option');
+option.value = current;
+option.textContent = 'Current device';
+node.appendChild(option);
+}
+node.value = current;
+node.disabled = !choices.length;
+}
+function renderTune() {
+const persona = resolved();
+const screenNode = el('tune-screen');
+const hardwareNode = el('tune-hardware');
+const gpuNode = el('tune-gpu');
+if (!screenNode || !hardwareNode || !gpuNode) return;
+if (!persona) {
+fillTuneSelect(screenNode, [], '');
+fillTuneSelect(hardwareNode, [], '');
+fillTuneSelect(gpuNode, [], '');
+if (tuneNote) tuneNote.textContent = '';
+return;
+}
+const same = Object.values(mirror.personas).filter((p) => p && p.platform === persona.platform);
+const screens = [];
+const hardware = [];
+const gpus = [];
+for (const source of same) {
+const screenValue = JSON.stringify([source.screenX, source.screenY, source.pixelRatio]);
+screens.push({ value: screenValue, label: describeScreen(source) });
+const hardwareValue = JSON.stringify([source.hardwareConcurrency, source.deviceMemory]);
+hardware.push({ value: hardwareValue, label: source.hardwareConcurrency + ' cores / ' +
+(source.deviceMemory == null ? 'n/a' : source.deviceMemory + ' GB') });
+if (source.webglRenderer) gpus.push({ value: source.webglRenderer, label: shortGpu(source) });
+}
+fillTuneSelect(screenNode, screens, JSON.stringify([persona.screenX, persona.screenY, persona.pixelRatio]));
+fillTuneSelect(hardwareNode, hardware, JSON.stringify([persona.hardwareConcurrency, persona.deviceMemory]));
+fillTuneSelect(gpuNode, gpus, persona.webglRenderer || '');
+if (tuneNote) tuneNote.textContent = 'Bundled picks keep screen, CPU, and GPU coherent.';
+}
 function renderSummary() {
 const persona = resolved();
 if (!persona) {
@@ -128,6 +182,7 @@ summary.textContent = '';
 appendSummaryRow('no persona', 'run: fps gen');
 verdict.className = 'verdict';
 verdict.textContent = '';
+renderTune();
 return;
 }
 const ipNode = document.getElementById('ip-note');
@@ -144,7 +199,7 @@ const rows = [
 ];
 summary.textContent = '';
 for (const [key, value] of rows) appendSummaryRow(key, value);
-const problems = check(persona);
+const problems = check(persona, cities);
 const verdictInfo = summarise(problems);
 verdict.className = 'verdict ' + verdictInfo.level;
 verdict.textContent = verdictInfo.text;
@@ -155,6 +210,7 @@ verdict.title = details + (pinned && problems[0].level === 'warn' ? ' (pinned fi
 } else {
 verdict.title = '';
 }
+renderTune();
 function appendSummaryRow(key, value) {
 const row = document.createElement('div');
 const label = document.createElement('span');
@@ -184,8 +240,20 @@ return result;
 async function commit(next, message) {
 const name = state.active;
 const base = mirror.personas[name];
-if (!base) return;
-const patch = diffPersona(base, derived(next));
+if (!base) return false;
+const candidate = derived(next);
+const problems = check(candidate, cities);
+const info = summarise(problems);
+if (info.level === 'error') {
+const detail = problems.filter((p) => p.level === 'error')
+.slice(0, 3).map((p) => p.field + ': ' + p.message).join(' \u00b7 ');
+verdict.className = 'verdict error';
+verdict.textContent = 'Not applied: ' + detail;
+verdict.title = detail;
+status.textContent = 'Not applied \u2014 fix the error first.';
+return false;
+}
+const patch = diffPersona(base, candidate);
 const overrides = { ...(state.overrides || {}) };
 if (Object.keys(patch).length) overrides[name] = patch;
 else delete overrides[name];
@@ -193,8 +261,56 @@ await persist({ overrides });
 await send({ type: 'applyNow' });
 renderSummary();
 renderQuick();
-status.textContent = message;
+status.textContent = message + (info.level === 'warn' ? ' Warning: ' + info.text + '.' : '');
+return true;
 }
+async function applyTune(group, value) {
+const persona = resolved();
+if (!persona) return;
+if ((state.locks || []).includes(group)) {
+status.textContent = group + ' is pinned \u2014 unpin it to tune.';
+renderTune();
+return;
+}
+let decoded = null;
+if (group !== 'gpu') {
+try { decoded = JSON.parse(value); } catch (error) { return; }
+}
+const source = Object.values(mirror.personas).find((p) => {
+if (!p || p.platform !== persona.platform) return false;
+if (group === 'screen') {
+return JSON.stringify([p.screenX, p.screenY, p.pixelRatio]) === value;
+}
+if (group === 'hardware') {
+return JSON.stringify([p.hardwareConcurrency, p.deviceMemory]) === value;
+}
+return p.webglRenderer === value;
+});
+if (!source) return;
+const next = { ...persona };
+if (group === 'screen') {
+next.screenX = decoded[0];
+next.screenY = decoded[1];
+next.pixelRatio = decoded[2];
+} else if (group === 'hardware') {
+next.hardwareConcurrency = decoded[0];
+next.deviceMemory = decoded[1];
+} else if (group === 'gpu') {
+next.webglRenderer = source.webglRenderer;
+next.webglVendor = source.webglVendor;
+}
+await commit(next, 'Tuned ' + group + '. Reload to apply.');
+}
+async function copyVerify() {
+const command = 'fps verify --extension --name ' + (state.active || 'NAME');
+try {
+await navigator.clipboard.writeText(command);
+status.textContent = 'Copied: ' + command;
+} catch (error) {
+status.textContent = 'Run: ' + command;
+}
+}
+
 async function reroll() {
 const name = state.active || mirror.default || Object.keys(mirror.personas)[0];
 if (!name) return;
@@ -242,7 +358,7 @@ status.textContent = 'New identity: ' + labelFor(next) + '. Applied to this tab.
 const SHUFFLE_FIELDS = {
 screen: ['screenX', 'screenY', 'pixelRatio'],
 hardware: ['hardwareConcurrency', 'deviceMemory'],
-gpu: ['webglRenderer']
+gpu: ['webglVendor', 'webglRenderer']
 };
 async function shuffle(group) {
 const persona = resolved();
@@ -342,6 +458,11 @@ el('quick-save').addEventListener('click', saveQuick);
 document.querySelectorAll('[data-shuffle]').forEach((button) => {
 button.addEventListener('click', () => shuffle(button.dataset.shuffle));
 });
+el('tune-screen').addEventListener('change', () => applyTune('screen', el('tune-screen').value));
+el('tune-hardware').addEventListener('change', () => applyTune('hardware', el('tune-hardware').value));
+el('tune-gpu').addEventListener('change', () => applyTune('gpu', el('tune-gpu').value));
+el('tune-noise').addEventListener('click', () => shuffle('noise'));
+el('verify').addEventListener('click', copyVerify);
 el('network-link').addEventListener('click', () => {
 chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html') + '#network' });
 });
@@ -352,6 +473,9 @@ status.textContent = result.ok
 : 'Could not apply to this tab (restricted page?).';
 });
 el('advanced').addEventListener('click', () => {
+chrome.runtime.openOptionsPage();
+});
+el('first-run-advanced').addEventListener('click', () => {
 chrome.runtime.openOptionsPage();
 });
 init();

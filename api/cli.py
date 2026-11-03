@@ -184,7 +184,12 @@ def cmd_gen(args: argparse.Namespace) -> int:
     created: List[Dict[str, Any]] = []
     rejected: List[tuple] = []
     for browser, platform in combos:
-        for index in range(args.count):
+        # `--all` must leave the popup's screen bundle with a real desktop
+        # choice. One seed per pair used to select the same 1600x900 tuple for
+        # every pair. Generate a second whole persona, never a patched screen,
+        # so UA/platform/touch/DPR/location still come from one coherent draw.
+        variants = max(args.count, 2) if args.all and platform != "ios" else args.count
+        for index in range(variants):
             seed = args.seed + index
             persona = gen(
                 random.Random(seed), browser, platform
@@ -876,7 +881,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("-n", "--count", type=int, default=1)
     gen.add_argument("-b", "--browser", default="chrome", choices=sorted(catalog.browsers()))
     gen.add_argument("-p", "--platform", default="windows", choices=["windows", "mac", "linux", "ios"])
-    gen.add_argument("--all", action="store_true", help="one persona per supported browser/platform pair")
+    gen.add_argument("--all", action="store_true",
+                     help="one persona per supported browser/platform pair, with two screen variants per desktop pair")
     gen.add_argument("--seed", type=int, default=0)
     gen.add_argument("--pool", default="default")
     gen.add_argument("--name", default=None)

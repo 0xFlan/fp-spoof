@@ -9,11 +9,16 @@
 <header>
 <h1>Facet</h1>
 <label class="switch" title="Enable spoofing">
-<input type="checkbox" id="enabled">
+<input type="checkbox" id="enabled" aria-label="Enable persona spoofing">
 <span></span>
 </label>
 </header>
 <main>
+<section id="first-run" class="first-run" aria-live="polite" hidden>
+<h2>No personas yet</h2>
+<p>Run <code>fps gen --all</code> in a terminal, reload the extension, then reopen this popup.</p>
+<button id="first-run-advanced" type="button">Open Advanced &rsaquo;</button>
+</section>
 <div class="row">
 <label class="field grow">
 <span>Device</span>
@@ -76,6 +81,30 @@
 <button type="button" data-shuffle="hardware">CPU</button>
 <button type="button" data-shuffle="gpu">GPU</button>
 <button type="button" data-shuffle="noise">Noise</button>
+</div>
+</div>
+</details>
+<details id="tune" class="quick">
+<summary>Tune device</summary>
+<div class="quick-body">
+<label class="quick-field">
+<span>Screen &amp; pixel ratio</span>
+<select id="tune-screen"></select>
+</label>
+<label class="quick-field">
+<span>CPU &amp; memory</span>
+<select id="tune-hardware"></select>
+</label>
+<label class="quick-field">
+<span>GPU renderer</span>
+<select id="tune-gpu"></select>
+</label>
+<div class="quick-actions">
+<p id="tune-note" class="quick-note" aria-live="polite"></p>
+<button id="tune-noise" type="button">Rotate noise</button>
+</div>
+<div class="tune-actions">
+<button id="verify" type="button">Copy fps verify command</button>
 </div>
 </div>
 </details>

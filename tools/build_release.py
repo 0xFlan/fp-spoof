@@ -130,11 +130,11 @@ def build(out_dir: Path = DIST) -> dict:
     checksum.write_text("%s  %s\n" % (digest, zip_path.name), encoding="utf-8")
     report = {
         "version": release_version,
-        "zip": str(zip_path),
+        "zip": zip_path.name,
         "sha256": digest,
         "bytes": zip_path.stat().st_size,
         "files": len(files),
-        "checksum": str(checksum),
+        "checksum": checksum.name,
     }
     (out_dir / "release.json").write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

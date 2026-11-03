@@ -1,9 +1,10 @@
 """The popup's own controls must survive into a launched Chrome.
 
-The tool drives the real popup page (city select, route select, Save), exports
-the resolved persona through the extension's own schema module, launches Chrome
-through the launcher, and compares observed values plus the actual proxy/direct
-routes. This wrapper keeps that run inside the normal test suite.
+The tool drives the real popup page (shipped screen/CPU/GPU tune, city select,
+route select, Save), exports the resolved persona through the extension's own
+schema module, launches Chrome through the launcher, and compares observed
+values plus the actual proxy/direct routes. This wrapper keeps that run inside
+the normal test suite; it does not inject a screen preset.
 """
 
 from __future__ import annotations

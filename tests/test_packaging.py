@@ -85,7 +85,7 @@ def test_sdist_contains_the_complete_runtime_asset_set(distributions):
             assert extracted.read() == _source_bytes(relative), relative
         assert any(name.endswith("/fpr/assets.py") for name in members)
         assert any(name.endswith("/MANIFEST.in") for name in members)
-        assert any(name.endswith("/docs/UI-COUNCIL.md") for name in members)
+        assert any(name.endswith("/docs/ui-council.md") for name in members)
         assert not any(name.endswith("/DIST_ARTIFACTS.md") for name in members)
 
 

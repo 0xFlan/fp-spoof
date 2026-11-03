@@ -2,9 +2,9 @@
 
 Fixes over the original:
 
-* the database lived at ``/tmp/dd2dl/fp-spoof/pools/profiles.db`` — a leftover
-  path from an unrelated project, wiped on reboot, and unwritable for other
-  users. It now lives under ``$FPSPOOF_HOME`` (default ``~/.fp-spoof``);
+* the database lived at a stale temporary path from an unrelated project,
+  was wiped on reboot, and was unwritable for other users. It now lives under
+  ``$FPSPOOF_HOME`` (default ``~/.fp-spoof``);
 * ``init_db()`` was called on *every* insert, opening and closing three
   connections per profile;
 * there was no unique constraint, so re-running the CLI duplicated every row;

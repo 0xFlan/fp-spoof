@@ -2,6 +2,22 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- Added the dated 2026-11-04 popup council decision and the guided **Tune
+device** panel: same-platform screen/DPR, CPU/memory, and GPU bundles; stable
+noise rotation; a fatal-coherence block; and a copied `fps verify` hand-off.
+Documented the public/private store-operations boundary without adding secrets.
+- Made `fps gen --all` generate two whole-persona screen variants for every
+desktop browser/platform pair, so the popup screen tuner has committed,
+coherent choices without a temporary workspace preset. Refreshed the shipped
+persona mirror and its release fixtures.
+
+- Pinned `Date.prototype.toString`, `toDateString`, `toTimeString`, all local
+  date getters, and `Intl.DateTimeFormat` to the persona timezone; added a
+  worker bootstrap for dedicated and shared workers, including navigator,
+  `Date`/`Intl`, and offscreen-canvas noise. Added a real-Chrome cross-context
+  probe covering top/same-origin/cross-origin/about:blank/srcdoc frames, both
+  worker kinds, request headers, and canvas/audio stability.
+
 - Removed proxy credentials from the extension mirror, persona exports, and
   credential-free workspace exports. Credentials remain in the local store or
   extension storage and can be removed with **Forget credentials**.
@@ -42,8 +58,10 @@
   and seed a writable extension copy under `FPSPOOF_HOME`. Added archive asset
   audits and fresh-venv install coverage.
 - Added the three-reviewer UI council decision, conflict record, and verified
-  control-by-control GUI map in `docs/UI-COUNCIL.md`, including honest IP,
+  control-by-control GUI map in `docs/ui-council.md`, including honest IP,
   WebRTC, TLS/JA3, font, and HTTP/2 limits.
+- Wired the WebRTC leak guard through the launcher and the optional TLS bridge,
+  so Off also removes Chrome's non-proxied-UDP flag.
 - Corrected user-facing WebRTC and proxy copy: local/private host candidates
   are filtered, STUN can still reveal a public IP, proxy edits are drafts until
   Save, and the New tooltip now says pins are kept.

@@ -19,7 +19,13 @@ bypassList: Array.isArray(proxy.bypass) && proxy.bypass.length
 };
 }
 export const proxyConfig = proxyValue;
-export function webrtcPolicy(proxy) {
+export function webrtcPolicy(proxy, persona) {
+// The page-side guard is a persona choice. The browser-level policy follows
+// the same choice: off means no UDP blocking, on means block non-proxied UDP
+// only when there is a proxy to carry the remaining traffic.
+if (persona && String(persona.webrtcPolicy || '').toLowerCase() === 'off') {
+return 'default';
+}
 const value = proxyValue(proxy);
 return value && value.mode === 'fixed_servers' ? 'disable_non_proxied_udp' : 'default';
 }
@@ -63,7 +69,7 @@ try {
 const policy = api && api.privacy && api.privacy.network &&
 api.privacy.network.webRTCIPHandlingPolicy;
 if (policy) {
-const policyValue = webrtcPolicy(proxy);
+const policyValue = webrtcPolicy(proxy, persona);
 await policy.set({ value: policyValue, scope: 'regular' });
 applied.webrtc = policyValue;
 }

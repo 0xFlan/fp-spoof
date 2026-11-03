@@ -1,11 +1,13 @@
 """Author in the real popup, then prove Chrome reports it and routes as chosen.
 
 The popup is loaded as an extension page in a real browser and driven through
-its own handlers: the city select, the route select, and the Save button. The
-resulting persona is exported from the page's own ``schema.js`` (the same module
-the UI and worker use), handed to the launcher exactly as ``fps launch`` would,
-and the live browser is compared against both the resolved persona and the
-strings the popup actually rendered.
+its own handlers: the screen/CPU/GPU tune bundles, the city select, the route
+select, and the Save button. The resulting persona is exported from the page's
+own ``schema.js`` (the same module the UI and worker use), handed to the
+launcher exactly as ``fps launch`` would, and the live browser is compared
+against both the resolved persona and the strings the popup actually rendered.
+No test-only workspace preset is injected; the screen choices come from the
+shipped ``personas.json``.
 
 Routing is proved with local listeners:
 
@@ -141,6 +143,32 @@ class Popup:
     def ip_text(self) -> str:
         return self.eval("document.querySelector('#ip-note').textContent")
 
+    def set_value(self, selector: str, value: str) -> None:
+        self.eval(
+            "(() => { const node = document.querySelector(%s);"
+            " if (!node) throw new Error('missing control');"
+            " node.value = %s;"
+            " node.dispatchEvent(new Event('change', { bubbles: true }));"
+            " return true; })()"
+            % (json.dumps(selector), json.dumps(value))
+        )
+
+    def tune(self, selector: str, value: str) -> None:
+        self.eval(
+            "(() => { const node = document.querySelector(%s);"
+            " if (!node) throw new Error('missing tune control');"
+            " node.value = %s;"
+            " node.dispatchEvent(new Event('change', { bubbles: true }));"
+            " return true; })()"
+            % (json.dumps(selector), json.dumps(value))
+        )
+
+    def click_verify(self) -> None:
+        self.eval("document.querySelector('#verify').click()")
+
+    def status_text(self) -> str:
+        return self.eval("document.querySelector('#status').textContent")
+
     def capture(self) -> dict:
         return self.eval("""(async () => {
           const schema = await import(chrome.runtime.getURL('src/schema.js'));
@@ -227,6 +255,76 @@ def main() -> int:
         print("extension id:", author.extension_id)
         print("popup city options:", popup.eval(
             "document.querySelector('#quick-city').options.length"))
+
+        values = popup.eval(
+            "[...document.querySelectorAll('#personas option')]"
+            ".map((option) => option.value).filter(Boolean)"
+        )
+        target_name = "chrome-mac-0000"
+        if target_name not in values:
+            target_name = values[0]
+        popup.set_value("#personas", target_name)
+        if not wait_until(
+            lambda: popup.eval("document.querySelector('#personas').value") == target_name
+            and popup.eval(
+                "(async () => (await chrome.storage.local.get('active')).active === %s)()"
+                % json.dumps(target_name)
+            )
+            and popup.eval("document.querySelectorAll('#tune-screen option').length") > 1,
+            15,
+        ):
+            print("FAIL: popup did not select a persona with a second screen preset")
+            return 1
+
+        # The quick-tune panel must change the resolved persona, not just the
+        # select. Each allowed bundle is driven through its real change handler.
+        tuned = set()
+        for selector, label, fields in (
+            ("#tune-screen", "screen", ("screenX", "screenY", "pixelRatio")),
+            ("#tune-hardware", "hardware", ("hardwareConcurrency", "deviceMemory")),
+            ("#tune-gpu", "gpu", ("webglRenderer",)),
+        ):
+            before = popup.capture()["persona"]
+            options = popup.eval(
+                "[...document.querySelectorAll(%s + ' option')]"
+                ".map((option) => ({ value: option.value, label: option.textContent }))"
+                % json.dumps(selector)
+            )
+            current = popup.eval(
+                "document.querySelector(%s).value" % json.dumps(selector)
+            )
+            target = next((item for item in options if item["value"] != current), None)
+            if not target:
+                print("tune %s: only one generated option (skipped)" % label)
+                continue
+            popup.tune(selector, target["value"])
+            changed = wait_until(
+                lambda: any(popup.capture()["persona"].get(field) != before.get(field)
+                            for field in fields),
+                15,
+            )
+            if not changed:
+                print("FAIL: popup tune %s did not change the resolved persona" % label)
+                return 1
+            after = popup.capture()["persona"]
+            print("popup tune %s: %s -> %s (%s)" % (
+                label,
+                ",".join(str(before.get(field)) for field in fields),
+                ",".join(str(after.get(field)) for field in fields),
+                target["label"],
+            ))
+            tuned.add(label)
+        if "screen" not in tuned:
+            print("FAIL: the popup had no second platform-matched screen to tune")
+            return 1
+
+        # The copy action is a hand-off, not a false "verified" claim.
+        popup.click_verify()
+        if not wait_until(lambda: "fps verify" in popup.status_text(), 10):
+            print("FAIL: popup verify hand-off did not name fps verify: %r"
+                  % popup.status_text())
+            return 1
+        print("popup verify hand-off:", popup.status_text())
 
         captures = {}
 

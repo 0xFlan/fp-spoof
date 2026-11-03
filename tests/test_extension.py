@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from fix.reconcile import reconcile
+
 REPO = Path(__file__).resolve().parents[1]
 EXTENSION = REPO / "extension"
 
@@ -31,6 +33,23 @@ def test_manifest_injects_main_world_at_document_start():
     assert "src/patch.js" in entry["js"]
     assert entry["matches"] == ["<all_urls>"]
     assert entry["all_frames"] is True
+    assert entry.get("match_about_blank") is True
+    assert entry.get("match_origin_as_fallback") is True
+
+
+def test_patch_covers_time_and_worker_contexts():
+    source = (EXTENSION / "src" / "patch.js").read_text()
+    for token in (
+        "applyTimeAndDate",
+        "toTimeString",
+        "toDateString",
+        "getFullYear",
+        "workerContext",
+        "installWorkerShim",
+        "OffscreenCanvasRenderingContext2D",
+        "SharedWorker",
+    ):
+        assert token in source, token
 
 
 def test_persona_bomb_exists():
@@ -63,6 +82,18 @@ def test_patch_script_exposes_the_apply_hook():
 def test_personas_mirror_is_valid_json():
     payload = json.loads((EXTENSION / "personas.json").read_text())
     assert set(payload) >= {"default", "personas"}
+
+
+def test_shipped_mirror_has_two_coherent_desktop_screen_choices():
+    payload = json.loads((EXTENSION / "personas.json").read_text())
+    by_platform = {}
+    for persona in payload["personas"].values():
+        assert reconcile(persona) == [], (persona.get("name"), reconcile(persona))
+        by_platform.setdefault(persona["platform"], set()).add(
+            (persona["screenX"], persona["screenY"], persona["pixelRatio"])
+        )
+    for platform in ("windows", "mac", "linux"):
+        assert len(by_platform[platform]) >= 2, (platform, by_platform[platform])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -102,6 +133,19 @@ def test_popup_offers_a_whole_identity_roll_and_a_route_to_network():
     popup = (EXTENSION / "src" / "popup.js").read_text()
     assert "nextIdentity" in popup
     assert "#network" in popup
+
+
+def test_popup_offers_guided_bundles_and_a_verify_handoff():
+    html = (EXTENSION / "src" / "popup.html").read_text()
+    for control in ("tune-screen", "tune-hardware", "tune-gpu", "tune-noise", "verify"):
+        assert 'id="%s"' % control in html, control
+    popup = (EXTENSION / "src" / "popup.js").read_text()
+    assert "applyTune" in popup
+    assert "copyVerify" in popup
+    assert "fps verify --extension --name" in popup
+    # The popup must not expose identity or IP as quick-edit inputs.
+    for forbidden in ("userAgent", "platformKey", "tune-ip", "ip-address"):
+        assert forbidden not in html, forbidden
 
 
 def test_popup_renders_untrusted_persona_values_as_text():
@@ -210,6 +254,7 @@ assert(calls[1].arg.value === 'default', 'the WebRTC policy must return to defau
 assert(cleared.cleared === true, 'the result must report the clear');
 assert(proxyConfig(null) === null, 'no proxy has no config');
 assert(webrtcPolicy({ host: 'h', port: 1 }) === 'disable_non_proxied_udp', 'policy follows the proxy');
+assert(webrtcPolicy({ host: 'h', port: 1 }, { webrtcPolicy: 'off' }) === 'default', 'off disables the proxy UDP policy');
 
 // A browser without these APIs must not throw: the persona still applies.
 const bare = await applyNetwork({}, persona);
@@ -246,6 +291,31 @@ def test_ip_is_shown_as_a_limit_not_a_setting():
     for relative in ("src/popup.html", "src/options.html"):
         html = (EXTENSION / relative).read_text().lower()
         assert "not spoofable" in html, relative
+
+
+def test_gui_council_and_persona_controls_are_wired():
+    council = (REPO / "docs" / "ui-council.md").read_text(encoding="utf-8")
+    for token in ("Priya", "Maya", "Tomas", "Binding synthesis",
+                  "Active-Slot Ledger", "Scope", "Rejected options",
+                  "Janus", "Hecate", "TLS", "WebRTC"):
+        assert token in council, token
+
+    popup = (EXTENSION / "src" / "popup.html").read_text()
+    options = (EXTENSION / "src" / "options.html").read_text()
+    options_js = (EXTENSION / "src" / "options.js").read_text()
+    schema = (EXTENSION / "src" / "schema.js").read_text()
+    network = (EXTENSION / "src" / "network.js").read_text()
+
+    assert 'id="first-run"' in popup and 'aria-label="Enable persona spoofing"' in popup
+    for control in ("activate", "roll-selected", "roll-screen", "roll-hardware",
+                    "roll-gpu", "roll-noise", "webrtc-policy"):
+        assert 'id="%s"' % control in options, control
+    assert "Shuffle selected" in options
+    assert "Use for spoofing" in options
+    assert "webrtcPolicy" in options_js
+    assert "local/private" in options_js and "STUN" in options_js
+    assert "webrtcPolicy" in schema
+    assert "webrtcPolicy(proxy, persona)" in network
 
 
 def test_user_facing_claims_match_webrtc_proxy_and_pin_behavior():

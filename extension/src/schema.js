@@ -378,6 +378,12 @@ add('warn', 'deviceMemory', 'many cores but little memory is unusual');
 if (persona.webglRenderer && /swiftshader|llvmpipe|software/i.test(persona.webglRenderer)) {
 add('warn', 'webglRenderer', 'a software renderer is itself a bot signal');
 }
+if (persona.webrtcPolicy && !['filter', 'off'].includes(String(persona.webrtcPolicy))) {
+add('error', 'webrtcPolicy', 'must be filter or off');
+}
+if (String(persona.webrtcPolicy) === 'off') {
+add('warn', 'webrtcPolicy', 'the WebRTC leak guard is off; local/private ICE candidates may be exposed');
+}
 for (const problem of geoProblems(cities, persona)) out.push(problem);
 if (persona.proxy) {
 const { error } = normaliseProxy(persona.proxy);

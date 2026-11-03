@@ -50,3 +50,12 @@ def test_chrome_flags_pin_only_the_bridge_leaf_and_disable_quic():
     assert "--ignore-certificate-errors-spki-list=abc123" in flags
     assert "--disable-quic" in flags
     assert "--proxy-bypass-list=<-loopback>" in flags
+
+
+def test_bridge_respects_the_webrtc_guard_off_choice():
+    bridge = object.__new__(TlsBridge)
+    bridge.spki = "abc123"
+    policy = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    assert policy in bridge.chrome_args()
+    assert policy in bridge.chrome_args("filter")
+    assert policy not in bridge.chrome_args("off")

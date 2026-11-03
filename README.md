@@ -72,13 +72,29 @@ limits.
 ## 2. What you need
 
 - Python 3.9 or later.
-- Chrome, Chromium, Brave, or Edge for the live checks. The extension itself
-  works in Chrome and Edge.
+- Chrome, Chromium, Brave, or Edge for the live checks. The extension works
+  in Chrome, Edge, and Brave.
 - Node.js for the JavaScript syntax checks and the schema harness.
 - macOS, Linux, or Windows. The verified results in this README come from
   Chrome 156 on macOS.
 
 The project has no runtime Python dependencies. The test suite needs `pytest`.
+
+### 2.1 Browser support
+
+| Browser | Extension | Launcher | Store path |
+| --- | --- | --- | --- |
+| Google Chrome | yes | yes | Chrome Web Store |
+| Microsoft Edge | yes | yes | Edge Add-ons, same ZIP |
+| Brave | yes | yes | Chrome Web Store, same ZIP |
+| Chromium | yes | yes | unpacked or enterprise |
+| Firefox | no | no | not supported in 0.4.x |
+| Safari | no | no | not supported in 0.4.x |
+
+Brave and Edge use Chromium's extension APIs, so they load the same MV3
+package. Firefox and Safari need different extension projects and signing
+models. The full compatibility notes and test evidence are in
+[`docs/browser-support.md`](docs/browser-support.md).
 
 ## 3. Install
 
@@ -96,7 +112,8 @@ python -m pip install .
 
 This installs the `fps` command. Run `fps --help` to see every command.
 The UI council decision, conflict record, and control-by-control map are in
-[`docs/UI-COUNCIL.md`](docs/UI-COUNCIL.md).
+[`docs/ui-council.md`](docs/ui-council.md). The 2026-11-04 popup-tune decision
+is in [`docs/ui-council-2026-11-04.md`](docs/ui-council-2026-11-04.md).
 Installed-command assets live under `<environment>/share/fp-spoof`. The first
 installed command copies the extension into `$FPSPOOF_HOME/extension`
 (`~/.fp-spoof/extension` by default) because the generated persona mirror must
@@ -124,10 +141,24 @@ python -m pip install -e ".[dev]"
 An editable install keeps the repository's `extension/` directory as the
 writable workspace. That is the same layout developers and the test suite use.
 
+### 3.4 Store package
+
+Facet ships one Chromium MV3 package for Chrome, Edge, and Brave. The package is
+validated for store submission with:
+
+```bash
+python tools/store_check.py extension
+python tools/store_check.py dist/fp-spoof-extension-0.4.0.zip
+```
+
+The submission copy, privacy policy, permission justifications, screenshot,
+and review boundaries are in [`store/README.md`](store/README.md). The policy
+itself is [`PRIVACY.md`](PRIVACY.md).
+
 ## 4. Quick start
 
 ```bash
-fps gen --all           # create one persona for each browser/platform pair
+fps gen --all           # two screen variants per desktop browser/platform pair
 fps list                # list the stored personas
 fps show chrome-windows-0000
 fps validate            # re-check every stored persona
@@ -145,8 +176,11 @@ fps gen -b chrome -p mac -n 5 --seed 100
 fps stats               # entropy and how much personas differ
 ```
 
-`fps gen --all` creates eight personas: one for each supported
-browser/platform pair.
+`fps gen --all` creates fifteen personas: two whole-persona screen variants
+for each of the seven supported desktop browser/platform pairs, plus one iOS
+persona. The two variants use real screen tuples from the catalog and are
+validated as complete personas, so the popup's screen tuner has a real choice
+without a test-only preset.
 
 ## 5. Use the extension
 
@@ -187,7 +221,7 @@ path, so the permissions remain explicit.
 | `webNavigation` | Re-applies the persona after a top-level navigation. |
 | `declarativeNetRequest` | Rewrites `User-Agent`, `Accept-Language` and client-hint request headers. |
 | `proxy` | Applies the selected route with Chrome's proxy API. |
-| `privacy` | Applies the WebRTC non-proxied-UDP policy when a proxy is active. |
+| `privacy` | Applies the WebRTC non-proxied-UDP policy when a proxy is active and the guard is on. |
 | `webRequest` | Supplies HTTP proxy credentials through `onAuthRequired`; credentials stay in extension storage. |
 
 The extension also declares `<all_urls>` host access because a persona must be
@@ -201,7 +235,9 @@ is no race.
 
 ### 5.2 The popup
 
-The popup answers three questions you ask often:
+The popup is the first-run surface. If `fps gen` has not created any personas,
+it shows the exact command to run instead of only a disabled picker. The popup
+answers three questions you ask often:
 
 - **Who am I?** Switch device and reroll within your pinned fields.
 - **Where am I?** Open **Location & network** and pick a city. The timezone and
@@ -224,11 +260,32 @@ The **Location & network** panel also sets the route:
 
 Below the route controls are four shuffle buttons: **Screen**, **CPU**, **GPU**,
 and **Noise**. Each one changes only its own group. A pinned group refuses to
-change and shows a message.
+change and shows a message. The editor has the same groups plus a visible
+checkbox scope and **Shuffle selected** action.
+
+A collapsed **Tune device** panel adds three grouped picks: **Screen & pixel
+ratio**, **CPU & memory**, and **GPU renderer**. Each pick comes from a
+generated persona for the same operating system, so choosing one changes the
+whole bundle rather than a single free-form number. The shipped `fps gen --all`
+mirror contains two whole-persona screen variants per desktop pair, so the
+screen control is a real choice out of the box. **Rotate noise** changes the
+stable canvas and audio seeds. The city picker remains the only quick location
+control; it moves timezone and coordinates together, while language and the
+remaining identity fields stay out of the quick path. The popup does not expose
+user-agent, client-hint, platform, touch-point, or IP fields. A fatal
+incoherence is shown and refused before anything is written; warnings are saved
+with the warning visible. **Copy `fps verify` command** hands off the exact
+command for the active persona; it does not claim the page ran the verification.
 
 ### 5.3 The advanced page
 
 Open it with **Advanced →** in the popup, or from the extension options.
+
+The advanced page is the **Active-Slot Ledger**: a device rail on the left and a
+vertical ledger of persona groups on the right. The rail marks the active
+device. Selecting a row edits that device without changing what every tab
+reports; **Use for spoofing** makes the selected row active. This is the same
+`active` slot the popup writes.
 
 The advanced page edits one field at a time:
 
@@ -243,11 +300,21 @@ The advanced page edits one field at a time:
 A section picker at the top jumps to any card and opens the group that contains
 it. **Identity**, **Locale & location**, **Coherence** and **Network** stay
 visible; **Device details**, **Randomize & pins**, and **Profiles & applied**
-start collapsed. Each card has its own **Pin** button. The **Randomize** card can
-change the four device groups — **Screen**, **CPU**, **GPU**, and **Noise** —
-together or one at a time. Screen/CPU/GPU shuffles copy values from another
-generated device, preferring the same operating system; Noise rotates the seeded noise.
-Pinned groups are skipped. Shuffles are not saved until you click **Save**.
+start collapsed. Each card has its own **Pin** button. The **Randomize** card has
+checkboxes for **Screen**, **CPU**, **GPU**, and **Noise**; **Shuffle selected**
+changes only the checked groups, and the four single-group buttons remain as
+shortcuts. Screen/CPU/GPU shuffles copy values from another generated device,
+preferring the same operating system; Noise rotates the seeded noise. Pinned
+groups are skipped. Shuffles are not saved until you click **Save**.
+
+The Network card has a **WebRTC leak guard** choice. **Filter local/private ICE
+candidates** is the default; with a proxy, it also blocks non-proxied UDP. **Off**
+disables both and is marked as a warning. Neither choice changes the public IP,
+and STUN can still reveal a public address. The page never offers an IP field.
+
+**Janus** names the dual-surface guarantee: the JavaScript values and request
+headers come from one persona. **Hecate** adds the network and WebRTC policy.
+The Coherence card says this in place; `fps verify` is the observed proof.
 
 While you edit, **Unsaved changes** appears in the toolbar. **Undo** and
 **Redo** step through field edits and shuffles; **Discard** restores the saved
@@ -291,9 +358,10 @@ Tokyo timezone with `en-US`, or an iOS device at 1× pixel ratio. Errors block
 ### 5.6 Why there is no IP field
 
 An extension cannot change your public IP address. Only a proxy or a VPN can do
-that. The advanced page shows the IP as a read-only fact next to TLS and WebRTC.
-A text box that changes nothing would be misleading, so the tool does not offer
-one.
+that. The advanced page shows the IP as a read-only fact next to TLS and the
+WebRTC leak guard. A text box that changes nothing would be misleading, so the
+tool does not offer one. The only network controls are the real proxy route and
+the page/WebRTC policy; neither is an IP spoof.
 
 ### 5.7 What the System / VPN route means
 
@@ -333,7 +401,30 @@ workspace state are created owner-only (`0700` directories, `0600` files).
 change.
 
 Saving writes storage once. The service worker applies the change. If you close
-the popup during a save, the extension does not end up half-applied.
+the popup during a save, the extension does not end up half-applied. The active
+slot, overrides, pins and imports live in `chrome.storage.local`, so they survive
+a popup close, leaving the editor, and a browser restart with the same profile.
+
+### 5.9 GUI limitations
+
+The GUI is deliberately narrower than the product's marketing category:
+
+- the public IP is not a control; a proxy or OS VPN is the only egress change;
+- the WebRTC guard filters page-side local/private candidates and, with a proxy
+  and the guard on, blocks non-proxied UDP, but STUN can still reveal a public
+  address;
+- TLS/JA3/JA4, HTTP/2, TCP, fonts, and native GPU behavior are not available in
+  the extension; `fps launch --tls` is a separate optional bridge;
+- one active persona is supported; concurrent profiles would need isolated
+  browser profiles and a different launcher/storage model;
+- proxy credentials are stored in the extension profile, masked in readouts and
+  excluded from exports, but they are not in a separate vault;
+- the advanced page's Verify button is a disabled hand-off because a page
+  cannot start Chrome; the popup can copy `fps verify --extension --name NAME`.
+  Neither surface claims the command ran.
+
+See [`docs/ui-council.md`](docs/ui-council.md) for every control's exact scope
+and the rejected alternatives.
 
 ## 6. Use the launcher
 
@@ -360,7 +451,11 @@ fps launch --dry-run chrome-mac-0003     # show the command without starting
 fps launch --headless --url https://example.com
 ```
 
-Set `FPSPOOF_CHROME=/path/to/binary` to choose a browser.
+Set `FPSPOOF_CHROME=/path/to/binary` to choose a browser. For Brave:
+
+```bash
+FPSPOOF_CHROME="/path/to/Brave Browser" fps launch chrome-windows-0000
+```
 
 ## 7. Compare the extension and the launcher
 
@@ -369,14 +464,15 @@ Set `FPSPOOF_CHROME=/path/to/binary` to choose a browser.
 | `navigator.*`, `screen.*`, `plugins` | yes | yes |
 | WebGL vendor and renderer | yes | yes |
 | Stable canvas and audio noise | yes | yes |
-| `Intl` timezone and `getTimezoneOffset` | yes | yes |
+| `Intl`/`Date` timezone, getTimezoneOffset, local date getters | yes | yes |
+| Worker and frame contexts | dedicated/shared workers and about:blank/srcdoc frames | dedicated/shared workers and about:blank/srcdoc frames |
 | `navigator.userAgentData` in JavaScript | yes | yes |
 | HTTP `User-Agent` header | yes (DNR) | yes (CDP) |
 | HTTP `sec-ch-ua*` headers | yes (DNR) | yes (CDP) |
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
 | TLS, JA3, HTTP/2 fingerprint | no | optional local uTLS bridge (`--tls`) |
-| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set; STUN may still reveal a public IP |
+| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set and the guard is on; STUN may still reveal a public IP |
 | `navigator.geolocation` | yes (the zone's city) | yes |
 | `navigator.connection`, `screen.orientation` | yes | yes |
 | Public IP and reverse DNS | no; use a proxy | no; use a proxy |
@@ -416,20 +512,23 @@ There were no skips.
 | --- | --- | --- |
 | Headless, launcher | `fps verify` | **31/31** |
 | Headless, extension mounted | `fps verify --extension` | **30/30** |
-| Generator across the matrix | `fps gen --all` / `fps validate` | **8/8 valid** |
+| Generator across the matrix | `fps gen --all` / `fps validate` | **15/15 valid** |
 | Proxy egress, local listener | `pytest tests/test_egress.py` | **2 passed** |
 | SOCKS5 egress and authenticated relay | `pytest tests/test_socks.py` | **3 passed** |
 | Loopback SOCKS relay | `pytest tests/test_socks_relay.py` | **2 passed** |
 | Tunnel detection and egress | `pytest tests/test_vpn_egress.py` | **8 passed** |
 | Chrome / Windows persona | `fps verify --browser chrome --platform windows` | **31/31** |
 | Edge / Linux persona | `fps verify --browser edge --platform linux` | **31/31** |
+| Brave extension, windows persona | `FPSPOOF_CHROME=… fps verify --extension --name chrome-windows-0000` | **30/30** |
+| Brave launcher, windows persona | `FPSPOOF_CHROME=… fps verify --browser chrome --platform windows` | **31/31** |
 | Extension, chrome-windows-0000 | `fps verify --extension --name chrome-windows-0000` | **30/30** |
 | Extension, edge-linux-0000 | `fps verify --extension --name edge-linux-0000` | **30/30** |
+| Cross-context, frames + workers | `python -m launcher.cross_context` | **233/233 ×2, 0 mismatches** |
 | Live export, import, re-export | `python tools/live_roundtrip.py` | **0 field differences** |
 | Popup to launcher, all routes | `python tools/gui_roundtrip.py` | **31/31**, HTTP proxy, SOCKS5, and direct routes observed |
-| Full suite, clean store | `pytest -q` | **221 passed**, no skips |
-| Wheel in a fresh venv | `pip install` wheel; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
-| Sdist in a fresh venv | `pip install` sdist; `fps gen --all` through `fps export` | **8/8 valid**, 30/30 Chrome checks |
+| Full suite, clean store | `pytest -q` | **241 passed**, no skips |
+| Wheel in a fresh venv | `pip install` wheel; `fps gen --all` through `fps export` | **15/15 valid**, 30/30 Chrome checks |
+| Sdist in a fresh venv | `pip install` sdist; `fps gen --all` through `fps export` | **15/15 valid**, 30/30 Chrome checks |
 | Headful, launcher | `fps verify --headful` | **31/31** |
 | Safari / macOS and iOS | `fps verify --browser safari --platform mac` / `ios` | **29/29** each |
 
@@ -438,24 +537,31 @@ checks expect no hint headers.
 
 ### 8.2 What the browser reported
 
-The popup was driven through its real controls: city, route, and Save. The
-launcher then started Chrome with the saved persona. Chrome reported:
+The popup was driven through its real controls: the shipped screen tune, city,
+route, and Save. The launcher then started Chrome with the saved persona.
+Chrome reported:
 
 ```
 language(s)             de-DE,de,en
 Intl timezone           Asia/Tokyo
 Intl resolved locale    de-DE
-screen                  1600×900, available 1600×876
-pixel ratio             1
-cores / memory          8 / 16
-WebGL vendor            Google Inc. (Intel)
-WebGL renderer          ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)
-canvas hash             2958468108
-audio hash              199851624
+screen                  3840×2160, available 3840×2135
+pixel ratio             1.5
+cores / memory          10 / 8
+WebGL vendor            Google Inc. (Apple)
+WebGL renderer          ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)
+canvas hash             3443567121
+audio hash              1457023060
 geolocation             35.6895, 139.6917
 ```
 
 All 31 comparisons passed.
+
+The 2026-11-04 popup-tune run selected the 3840×2160 @1.5× choice from the
+shipped `fps gen --all` mirror. No workspace preset was injected: the popup's
+screen control offered at least two same-platform choices from the committed
+personas. The copied command was
+`fps verify --extension --name chrome-mac-0000`.
 
 ### 8.3 Route checks
 
@@ -497,6 +603,24 @@ The harness checks the values that `launcher/launch.py` measures. It does not
 test a third-party fingerprinting service. The default harness does not test
 TLS or JA3. The optional `--tls` bridge uses the separate `ja3proxy` resource
 described in Section 11.3.
+
+The cross-context probe (`python -m launcher.cross_context`) is the separate
+coherence check. It deliberately leaves CDP's timezone override off, so the
+shipped JavaScript `Date`/`Intl` patch is what gets measured. It mounts the
+extension, applies the same persona through CDP and extension storage, and
+compares the top frame, same-origin and cross-origin
+frames, `about:blank`, `srcdoc`, a dedicated worker, and a shared worker. It
+reads the actual request headers on the wire, including `User-Agent`,
+`Sec-CH-UA`, platform, mobile, and `Accept-Language`. The worker header path
+depends on the extension's DNR rules; the JS values alone cannot rewrite a
+worker's network request.
+
+Service workers are not patched. A page's own service worker can read the host
+UA or date, so the guarantee covers document frames and dedicated/shared
+workers, not a service-worker scope. Classic workers that call relative
+`importScripts()` are also a limitation: the bootstrap is a blob and relative
+imports resolve from that blob; module workers and absolute imports are the
+supported worker forms.
 
 ## 9. Commands
 
@@ -595,9 +719,10 @@ The editor offers the same three routes and a **Provider URL** field. Paste
 also has a scheme selector: `http`, `https`, `socks4`, or `socks5`.
 
 In the extension, a proxy uses `chrome.proxy.settings` in `fixed_servers` mode.
-It also sets `webRTCIPHandlingPolicy` to `disable_non_proxied_udp`, so
-non-proxied UDP cannot carry the real address around the proxy. STUN can still
-reveal a public address. For HTTP and HTTPS proxies,
+With the WebRTC leak guard on, it also sets `webRTCIPHandlingPolicy` to
+`disable_non_proxied_udp`, so non-proxied UDP cannot carry the real address
+around the proxy. **Off** leaves Chrome's default policy. STUN can still reveal
+a public address. For HTTP and HTTPS proxies,
 credentials are answered only for proxy challenges (`isProxy`). A site's own
 `401` response never receives them. Chrome's proxy stack cannot authenticate to
 SOCKS, so the SOCKS options carry no credentials.
@@ -644,7 +769,8 @@ What happens:
   `--ignore-certificate-errors-spki-list` to Chrome. The exception is scoped to
   that leaf; Chrome's normal certificate checks stay on for other sites.
 - QUIC is disabled, because HTTP/3 would bypass the proxy. WebRTC's
-  non-proxied UDP is disabled.
+  non-proxied UDP is disabled when the persona's guard is on; **Off** leaves it
+  unfiltered.
 - Chrome/Edge personas use the `chrome@131` uTLS profile. Safari uses
   `safari@16.0`, and iOS uses `ios@14`. `--tls-fingerprint` overrides the
   profile.
@@ -696,11 +822,12 @@ accepts another compatible JSON service, including one you host.
 ### 11.5 WebRTC and connection values
 
 `navigator.connection` (`effectiveType`, `downlink`, `rtt`, `saveData`) and
-`screen.orientation` follow the persona. ICE candidates that expose `.local` or
-private network addresses are filtered from `RTCPeerConnection`, so the local
-network address does not leak over WebRTC even without a proxy. Public STUN
-candidates are not filtered; a peer can still learn the public address through
-STUN.
+`screen.orientation` follow the persona. With the default WebRTC guard, ICE
+candidates that expose `.local` or private network addresses are filtered from
+`RTCPeerConnection`, so the local network address does not leak over WebRTC even
+without a proxy. **Off** disables that page-side filter. With a proxy and the
+guard on, Chrome also blocks non-proxied UDP. Public STUN candidates are not
+filtered; a peer can still learn the public address through STUN.
 
 ## 12. Limits
 
@@ -710,9 +837,10 @@ STUN.
   bridge, but HTTP/2 settings, TCP, and the installed browser version remain
   separate signals. The bridge is not available in the extension and is not a
   full anti-detect browser.
-- **WebRTC can still reveal a public address through STUN.** The patch filters
-  local/private host candidates. A proxy also blocks non-proxied UDP. A peer
-  can still learn your public address through STUN; that is what STUN does.
+- **WebRTC can still reveal a public address through STUN.** The default guard
+  filters local/private host candidates. A proxy with the guard on also blocks
+  non-proxied UDP; choosing Off disables both. A peer can still learn your
+  public address through STUN; that is what STUN does.
 - **A public IP, reverse DNS, and ISP metadata cannot come from the browser.**
   A proxy or an OS-level VPN is the control; this project configures only the
   proxy, and it is opt-in.
@@ -754,9 +882,17 @@ STUN.
   prove that a tunnel carries traffic. `fps egress` observes that, and its
   lookup goes to a third party that can log it.
 - **Font enumeration, `BatteryManager`, and `getBattery()` are not changed.**
-- **`Date.prototype.toString()` uses the host timezone.**
-  `Intl.DateTimeFormat`, `Date.prototype.toLocale*`, and `getTimezoneOffset`
-  follow the persona.
+- **Date formatting and local date getters follow the persona.** That covers
+  `Date.prototype.toString`, `toDateString`, `toTimeString`, `toLocale*`,
+  `getFullYear` through `getMilliseconds`, `getTimezoneOffset`, and `Intl`.
+  Local setters such as `setHours` still interpret their argument in the host
+  zone; a page that mutates a date and then reads it can expose that difference.
+- **Service workers are not patched.** Document frames and dedicated/shared
+  workers receive the persona; a page's own service worker has no content
+  script and is outside the guarantee.
+- **Classic workers with relative `importScripts()` are not fully supported.**
+  The worker bootstrap is a blob URL, so relative imports resolve from the blob.
+  Use a module worker or absolute imports for a worker that imports more code.
 - **Branded Chrome 137 and later ignore `--load-extension`.** `fps launch`
   works around this by mounting the unpacked extension over CDP with
   `Extensions.loadUnpacked`. If that API is unavailable, the browser still
@@ -786,15 +922,16 @@ Run `python tools/bench_store.py` to measure the current machine.
 Package size, measured with `python tools/bench_package.py`:
 
 ```
-extension                157.1 KB raw   46.3 KB gzip   19 files
-repository total         668.0 KB raw   214.6 KB gzip  94 files
-persona mirror           10.6 KB (2% of the total), 8 personas
+extension                189.7 KB raw   51.3 KB gzip   19 files
+repository total         882.5 KB raw   304.8 KB gzip 109 files
+persona mirror           20.1 KB (2% of the total), 15 personas
 ```
 
-The mirror holds the eight personas written by `fps gen --all`. It grows when
-you store more personas. `tools/slim_extension.py` removes indentation and blank
-lines from the shipped scripts. It does not remove any control; the capability
-audit still reports zero missing IDs.
+The mirror holds the fifteen personas written by `fps gen --all`: two whole-
+persona screen variants for each desktop pair and one iOS persona. It grows
+when you store more personas. `tools/slim_extension.py` removes indentation and
+blank lines from the shipped scripts. It does not remove any control; the
+capability audit still reports zero missing IDs.
 
 A clean-tree wheel and sdist are audited with
 `python tools/check_dist.py --write`. Exact artifact sizes and SHA-256 digests
@@ -814,7 +951,7 @@ Current output:
 
 - **28 persona and workflow areas** mapped;
 - **0 missing control IDs**;
-- **79 wired controls** in the advanced page.
+- **83 wired controls** in the advanced page.
 
 The Profiles card covers the remaining tasks:
 
@@ -847,7 +984,8 @@ models/       Profile data class and SQLite store
 verify/       user-agent parsing and the coherence score
 launcher/     CDP-over-pipe client and browser launcher/verifier
 extension/    MV3 add-on: manifest, patch.js, service worker, popup
-tools/        benchmarks, capability audit, slimming, live round trips
+store/        Chrome, Edge, and Brave listing/permission material
+tools/        benchmarks, capability audit, store check, live round trips
 tests/        pytest suite
 ```
 
@@ -882,6 +1020,12 @@ The suite covers:
   demonstrated against a deliberately planted credential;
 - a fake `chrome` harness for the proxy and WebRTC logic;
 - a live popup-to-launcher run, including a SOCKS5 route;
+- a real-Chrome GUI control run that changes screen, hardware, locale, WebGL,
+  noise, randomize scope, and the WebRTC guard, observes the page, and restarts
+  the same profile to prove persistence;
+- the popup's grouped tune controls, including a same-platform screen preset,
+  a copied `fps verify` hand-off, and a deliberately incoherent DPR that is
+  visibly refused before Save;
 - observed HTTP proxy and SOCKS5 egress.
 
 `tests/test_egress.py` and `tests/test_socks.py` observe a browser's network

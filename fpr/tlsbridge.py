@@ -333,13 +333,15 @@ class TlsBridge:
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
-    def chrome_args(self) -> List[str]:
-        return [
+    def chrome_args(self, webrtc_policy: Optional[str] = None) -> List[str]:
+        flags = [
             "--proxy-bypass-list=<-loopback>",
             "--ignore-certificate-errors-spki-list=%s" % self.spki,
             "--disable-quic",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ]
+        if str(webrtc_policy or "filter").lower() != "off":
+            flags.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+        return flags
 
     def log_tail(self, limit: int = 2000) -> str:
         try:

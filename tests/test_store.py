@@ -25,7 +25,7 @@ def temp_home(tmp_path, monkeypatch):
 
 def test_database_lives_under_fp_spoof_home(temp_home):
     assert str(store.db_path()).startswith(str(temp_home))
-    assert "dd2dl" not in str(store.db_path())
+    assert store.db_path().parent.name == "pools"
 
 
 def test_schema_is_created_lazily_and_safely(temp_home):
@@ -103,13 +103,23 @@ def test_cli_generates_every_combo(temp_home):
     result = _run(["gen", "--all", "--json"], env)
     assert result.returncode == 0, result.stderr
     created = json.loads(result.stdout)
-    assert len(created) == 8
+    # Two whole-persona screen variants per desktop pair, plus one iOS
+    # pair, keep the quick screen picker useful from the shipped mirror.
+    assert len(created) == 15
     assert all(item["entropy_bits"] > 0 for item in created)
     assert all(item["score"] == 1.0 for item in created)
+    by_platform = {}
+    for item in created:
+        by_platform.setdefault(item["platform"], set()).add(
+            (item["persona"]["screenX"], item["persona"]["screenY"],
+             item["persona"]["pixelRatio"])
+        )
+    for platform in ("windows", "mac", "linux"):
+        assert len(by_platform[platform]) >= 2, platform
 
     listing = _run(["list", "--json"], env)
     assert listing.returncode == 0, listing.stderr
-    assert len(json.loads(listing.stdout)) == 8
+    assert len(json.loads(listing.stdout)) == 15
 
 
 def test_cli_validate_and_export(temp_home):

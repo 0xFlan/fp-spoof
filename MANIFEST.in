@@ -1,5 +1,6 @@
 include README.md
 include LICENSE
+include PRIVACY.md
 include CHANGELOG.md
 recursive-include docs *.md
 global-exclude DIST_ARTIFACTS.md

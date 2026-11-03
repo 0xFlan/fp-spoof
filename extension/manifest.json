@@ -1,8 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Facet",
+  "short_name": "Facet",
   "version": "0.4.0",
   "description": "Local, offline browser personas with deterministic canvas and audio noise.",
+  "homepage_url": "https://github.com/0xFlan/fp-spoof",
   "minimum_chrome_version": "111",
   "permissions": [
     "storage",
@@ -32,7 +34,9 @@
       ],
       "run_at": "document_start",
       "world": "MAIN",
-      "all_frames": true
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
     }
   ],
   "options_ui": {

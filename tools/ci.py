@@ -11,6 +11,7 @@ credentials. Any failure exits non-zero.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -34,10 +35,15 @@ def main() -> int:
     run("release build", [sys.executable, "tools/build_release.py"])
     report = (ROOT / "dist" / "release.json").read_text(encoding="utf-8")
     print(report)
-    zip_name = "fp-spoof-extension-%s.zip" % __import__("json").loads(report)["version"]
+    zip_name = "fp-spoof-extension-%s.zip" % json.loads(report)["version"]
     run("artifact secret scan", [sys.executable, "tools/secret_scan.py",
                                  str(ROOT / "dist" / zip_name)])
+    run("store package check", [sys.executable, "tools/store_check.py",
+                               str(EXTENSION), str(ROOT / "dist" / zip_name)])
     run("python distributions", [sys.executable, "-m", "build", "--no-isolation"])
+    run("wheel secret scan", [sys.executable, "tools/secret_scan.py",
+                              str(ROOT / "dist" / "fp_spoof-0.4.0-py3-none-any.whl")])
+    run("portable artifact scan", [sys.executable, "tools/portable_scan.py", str(ROOT / "dist")])
     run("distribution asset audit", [sys.executable, "tools/check_dist.py", "--write"])
     print("CI passed")
     return 0

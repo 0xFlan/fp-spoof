@@ -126,26 +126,408 @@ configurable: true
 });
 return array;
 }
-function offsetMinutes(timezone, date) {
-try {
-var parts = new Intl.DateTimeFormat('en-US', {
-timeZone: timezone, hour12: false,
-year: 'numeric', month: '2-digit', day: '2-digit',
-hour: '2-digit', minute: '2-digit', second: '2-digit'
-}).formatToParts(date);
+function applyTimeAndDate(scope, persona, hide, wrapMethod) {
+var timezone = (persona && persona.timezone) || 'UTC';
+var IntlCtor = scope.Intl;
+var DateCtor = scope.Date;
+if (!IntlCtor || typeof IntlCtor.DateTimeFormat !== 'function' || !DateCtor) return;
+var RealDateTimeFormat = IntlCtor.DateTimeFormat;
+var realGetTimezoneOffset = DateCtor.prototype.getTimezoneOffset;
+function partsFor(date, options) {
+var parts = new RealDateTimeFormat('en-US', options).formatToParts(date);
 var map = {};
 for (var i = 0; i < parts.length; i++) map[parts[i].type] = parts[i].value;
-var hour = map.hour === '24' ? 0 : parseInt(map.hour, 10);
-var asUTC = Date.UTC(
+return map;
+}
+var numericOptions = {
+timeZone: timezone, hourCycle: 'h23',
+year: 'numeric', month: '2-digit', day: '2-digit',
+hour: '2-digit', minute: '2-digit', second: '2-digit'
+};
+function numericParts(date) {
+var map = partsFor(date, numericOptions);
+if (map.hour === '24') map.hour = '00';
+return map;
+}
+function offsetMinutes(date) {
+try {
+var map = numericParts(date);
+var asUTC = DateCtor.UTC(
 parseInt(map.year, 10), parseInt(map.month, 10) - 1, parseInt(map.day, 10),
-hour, parseInt(map.minute, 10), parseInt(map.second, 10)
+parseInt(map.hour, 10), parseInt(map.minute, 10), parseInt(map.second, 10)
 );
 return Math.round((asUTC - date.getTime()) / 60000);
 } catch (e) {
-return -date.getTimezoneOffset();
+return -realGetTimezoneOffset.call(date);
 }
 }
-function apply(persona) {
+function offsetText(date) {
+var minutes = offsetMinutes(date);
+var sign = minutes < 0 ? '-' : '+';
+var absolute = Math.abs(minutes);
+var hours = Math.floor(absolute / 60);
+var rest = absolute % 60;
+return 'GMT' + sign + (hours < 10 ? '0' : '') + hours + (rest < 10 ? '0' : '') + rest;
+}
+function zoneText(date) {
+try {
+var map = partsFor(date, {timeZone: timezone, timeZoneName: 'long'});
+return map.timeZoneName || timezone;
+} catch (e) { return timezone; }
+}
+function dateParts(date) {
+return partsFor(date, {timeZone: timezone, weekday: 'short', month: 'short', day: '2-digit', year: 'numeric'});
+}
+function dateOnly(date) {
+var map = dateParts(date);
+return map.weekday + ' ' + map.month + ' ' + map.day + ' ' + map.year;
+}
+function timeOnly(date) {
+var map = numericParts(date);
+return map.hour + ':' + map.minute + ':' + map.second + ' ' + offsetText(date) + ' (' + zoneText(date) + ')';
+}
+var defaultZoneInstances = typeof scope.WeakSet === 'function' ? new scope.WeakSet() : null;
+if (RealDateTimeFormat.prototype) {
+wrapMethod(RealDateTimeFormat.prototype, 'resolvedOptions', function (original) {
+return function resolvedOptions() {
+var options = original.call(this);
+try {
+if (!defaultZoneInstances || defaultZoneInstances.has(this)) {
+options.timeZone = timezone;
+if (persona.languagesZ && persona.languagesZ.length) {
+options.locale = persona.languagesZ[0];
+}
+}
+} catch (e) { /* ignore */ }
+return options;
+};
+});
+}
+var DateTimeFormat = function DateTimeFormat(locales, options) {
+var next = options && typeof options === 'object' ? Object.assign({}, options) : {};
+var implicit = !next.timeZone;
+if (implicit) next.timeZone = timezone;
+try {
+var instance = new RealDateTimeFormat(locales, next);
+if (implicit && defaultZoneInstances) defaultZoneInstances.add(instance);
+return instance;
+} catch (e) {
+return new RealDateTimeFormat(locales, options);
+}
+};
+try {
+DateTimeFormat.prototype = RealDateTimeFormat.prototype;
+DateTimeFormat.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf;
+} catch (e) { /* ignore */ }
+hide(DateTimeFormat);
+try {
+Object.defineProperty(IntlCtor, 'DateTimeFormat', {
+value: DateTimeFormat, writable: true, configurable: true
+});
+} catch (e) { /* ignore */ }
+wrapMethod(DateCtor.prototype, 'getTimezoneOffset', function () {
+return function getTimezoneOffset() {
+return -offsetMinutes(new DateCtor(this.getTime()));
+};
+});
+['getFullYear', 'getMonth', 'getDate', 'getDay', 'getHours', 'getMinutes', 'getSeconds', 'getMilliseconds'].forEach(function (name) {
+wrapMethod(DateCtor.prototype, name, function () {
+return function () {
+var map = numericParts(new DateCtor(this.getTime()));
+if (name === 'getFullYear') return parseInt(map.year, 10);
+if (name === 'getMonth') return parseInt(map.month, 10) - 1;
+if (name === 'getDate') return parseInt(map.day, 10);
+if (name === 'getDay') return new DateCtor(DateCtor.UTC(parseInt(map.year, 10), parseInt(map.month, 10) - 1, parseInt(map.day, 10))).getUTCDay();
+if (name === 'getHours') return parseInt(map.hour, 10);
+if (name === 'getMinutes') return parseInt(map.minute, 10);
+if (name === 'getSeconds') return parseInt(map.second, 10);
+return this.getUTCMilliseconds();
+};
+});
+});
+wrapMethod(DateCtor.prototype, 'getYear', function () {
+return function getYear() {
+return parseInt(numericParts(new DateCtor(this.getTime())).year, 10) - 1900;
+};
+});
+wrapMethod(DateCtor.prototype, 'toDateString', function () {
+return function toDateString() { return dateOnly(this); };
+});
+wrapMethod(DateCtor.prototype, 'toTimeString', function () {
+return function toTimeString() { return timeOnly(this); };
+});
+wrapMethod(DateCtor.prototype, 'toString', function () {
+return function toString() { return dateOnly(this) + ' ' + timeOnly(this); };
+});
+['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach(function (name) {
+wrapMethod(DateCtor.prototype, name, function (original) {
+return function () {
+var args = Array.prototype.slice.call(arguments);
+var options = args[1] && typeof args[1] === 'object' ? Object.assign({}, args[1]) : {};
+if (!options.timeZone) options.timeZone = timezone;
+args[1] = options;
+return original.apply(this, args);
+};
+});
+});
+}
+function workerContext(scope, persona, applyTimeAndDate) {
+if (!scope || !persona || scope.__FPS_WORKER_APPLIED__) return;
+scope.__FPS_WORKER_APPLIED__ = persona.seed;
+var realToString = Function.prototype.toString;
+var disguised = new WeakMap();
+function hide(fn) {
+try { disguised.set(fn, true); } catch (e) { /* non-function */ }
+return fn;
+}
+var toStringReplacement = function toString() {
+if (disguised.has(this)) {
+return 'function ' + (this.name || '') + '() { [native code] }';
+}
+return realToString.call(this);
+};
+hide(toStringReplacement);
+try {
+Object.defineProperty(Function.prototype, 'toString', {
+value: toStringReplacement, writable: true, configurable: true
+});
+} catch (e) { /* locked down worker */ }
+function patch(object, name, value) {
+if (!object) return;
+var getter = hide(function () { return value; });
+try {
+Object.defineProperty(object, name, {
+get: getter, configurable: true, enumerable: true
+});
+} catch (e) { /* ignore */ }
+}
+function patchOn(protos, name, value) {
+for (var i = 0; i < protos.length; i++) {
+var desc = null;
+try { desc = Object.getOwnPropertyDescriptor(protos[i], name); } catch (e) { desc = null; }
+if (desc) {
+var getter = hide(function () { return value; });
+try {
+Object.defineProperty(protos[i], name, {
+get: getter, configurable: true, enumerable: desc.enumerable
+});
+return true;
+} catch (e) { /* try next */ }
+}
+}
+patch(scope.navigator, name, value);
+return false;
+}
+var ORIGINAL = '__fpsOriginal__';
+function wrapMethod(object, name, factory) {
+if (!object || typeof object[name] !== 'function') return;
+var current = object[name];
+var original = current[ORIGINAL] || current;
+var replacement = factory(original);
+try {
+Object.defineProperty(replacement, ORIGINAL, { value: original, configurable: true });
+} catch (e) { /* ignore */ }
+try {
+object[name] = hide(replacement);
+} catch (e) { /* ignore */ }
+}
+var canvasSeed = (persona.canvasSeed | 0) || ((((persona.seed | 0) ^ 0x5BF03635) >>> 0)) || 1;
+function mulberry32(seed) {
+var a = seed >>> 0;
+return function () {
+a = (a + 0x6D2B79F5) | 0;
+var t = Math.imul(a ^ (a >>> 15), 1 | a);
+t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+}
+function noiseImageData(image) {
+if (!image || !image.data) return image;
+var data = image.data;
+var random = mulberry32((canvasSeed ^ data.length) >>> 0);
+for (var i = 0; i < data.length; i += 4) {
+if (random() < 0.35) {
+data[i] ^= (random() < 0.5 ? 1 : 0);
+data[i + 1] ^= (random() < 0.5 ? 1 : 0);
+data[i + 2] ^= (random() < 0.5 ? 1 : 0);
+}
+}
+return image;
+}
+var protos = [];
+try {
+if (scope.WorkerNavigator && scope.WorkerNavigator.prototype) protos.push(scope.WorkerNavigator.prototype);
+} catch (e) { /* ignore */ }
+try {
+var navProto = Object.getPrototypeOf(scope.navigator);
+if (navProto && protos.indexOf(navProto) < 0) protos.push(navProto);
+} catch (e) { /* ignore */ }
+patchOn(protos, 'userAgent', persona.ua);
+patchOn(protos, 'appVersion', String(persona.ua || '').replace(/^Mozilla\//, ''));
+patchOn(protos, 'platform', persona.platformKey);
+patchOn(protos, 'vendor', persona.vendor);
+patchOn(protos, 'vendorSub', '');
+patchOn(protos, 'productSub', '20030107');
+patchOn(protos, 'hardwareConcurrency', persona.hardwareConcurrency);
+patchOn(protos, 'maxTouchPoints', persona.maxTouchPoints || 0);
+patchOn(protos, 'webdriver', false);
+patchOn(protos, 'languages', Object.freeze((persona.languagesZ || ['en-US']).slice()));
+patchOn(protos, 'language', (persona.languagesZ || ['en-US'])[0]);
+patchOn(protos, 'doNotTrack', null);
+if (persona.deviceMemory === null || persona.deviceMemory === undefined) {
+for (var d = 0; d < protos.length; d++) {
+try { delete protos[d].deviceMemory; } catch (e) { /* ignore */ }
+}
+} else {
+patchOn(protos, 'deviceMemory', persona.deviceMemory);
+}
+var uaData = persona.userAgentData || null;
+if (uaData) {
+var data = Object.create(null);
+patch(data, 'brands', Object.freeze((uaData.brands || []).map(function (b) {
+return Object.freeze({ brand: b.brand, version: String(b.version) });
+})));
+patch(data, 'mobile', !!uaData.mobile);
+patch(data, 'platform', uaData.platform === 'ios' ? 'iOS'
+: uaData.platform === 'mac' ? 'macOS'
+: uaData.platform === 'linux' ? 'Linux' : 'Windows');
+Object.defineProperty(data, 'getHighEntropyValues', {
+value: hide(function getHighEntropyValues() {
+return Promise.resolve({
+architecture: uaData.architecture || 'x86',
+bitness: uaData.bitness || '64',
+brands: data.brands,
+fullVersionList: (uaData.brands || []).map(function (b) {
+return { brand: b.brand, version: persona.version || '' };
+}),
+mobile: !!uaData.mobile,
+model: '',
+platform: data.platform,
+platformVersion: uaData.platformVersion || '10.0.0',
+uaFullVersion: persona.version || '',
+wow64: false
+});
+}),
+configurable: true
+});
+patchOn(protos, 'userAgentData', data);
+}
+var connection = persona.connection || null;
+if (connection) {
+var network = {
+effectiveType: connection.effectiveType || '4g',
+downlink: connection.downlink == null ? 10 : connection.downlink,
+rtt: connection.rtt == null ? 50 : connection.rtt,
+saveData: !!connection.saveData,
+type: 'wifi',
+onchange: null,
+addEventListener: hide(function () {}),
+removeEventListener: hide(function () {}),
+dispatchEvent: hide(function () { return true; })
+};
+patchOn(protos, 'connection', network);
+}
+applyTimeAndDate(scope, persona, hide, wrapMethod);
+var contextCtor = scope.OffscreenCanvasRenderingContext2D;
+var realGetImageData = contextCtor && contextCtor.prototype && contextCtor.prototype.getImageData;
+if (realGetImageData) {
+wrapMethod(contextCtor.prototype, 'getImageData', function (original) {
+return function getImageData() {
+return noiseImageData(original.apply(this, arguments));
+};
+});
+}
+var canvasCtor = scope.OffscreenCanvas;
+if (canvasCtor && canvasCtor.prototype && realGetImageData) {
+wrapMethod(canvasCtor.prototype, 'convertToBlob', function (original) {
+return function convertToBlob() {
+var context = null;
+var saved = null;
+var copy = null;
+try {
+context = this.getContext('2d');
+if (!context) return original.apply(this, arguments);
+saved = realGetImageData.call(context, 0, 0, this.width, this.height);
+copy = new scope.ImageData(new scope.Uint8ClampedArray(saved.data), saved.width, saved.height);
+noiseImageData(saved);
+context.putImageData(saved, 0, 0);
+} catch (e) {
+return original.apply(this, arguments);
+}
+var restore = function () {
+try { context.putImageData(copy, 0, 0); } catch (e) { /* ignore */ }
+};
+try {
+var result = original.apply(this, arguments);
+if (result && typeof result.then === 'function') {
+return result.then(function (value) { restore(); return value; }, function (error) { restore(); throw error; });
+}
+restore();
+return result;
+} catch (e) {
+restore();
+throw e;
+}
+};
+});
+}
+scope.__FPS_APPLIED__ = persona.seed;
+}
+function installWorkerShim(persona, hide) {
+if (!globalThis.Worker && !globalThis.SharedWorker) return;
+globalThis.__FPS_WORKER_PERSONA__ = persona;
+globalThis.__FPS_WORKER_TIME_SOURCE__ = applyTimeAndDate.toString();
+globalThis.__FPS_WORKER_CONTEXT_SOURCE__ = workerContext.toString();
+if (globalThis.__FPS_WORKER_SHIM__) return;
+function makeURL(url, type) {
+var payload = JSON.stringify(globalThis.__FPS_WORKER_PERSONA__);
+var target = String(url);
+try { target = new URL(target, globalThis.location.href).href; } catch (e) { /* keep the original */ }
+var body = 'self.__FPS_PERSONA__ = ' + payload + ';\n' +
+'(' + globalThis.__FPS_WORKER_CONTEXT_SOURCE__ + ')(self, self.__FPS_PERSONA__, ' + globalThis.__FPS_WORKER_TIME_SOURCE__ + ');\n';
+if (type === 'module') body += 'import(' + JSON.stringify(target) + ');\n';
+else body += 'importScripts(' + JSON.stringify(target) + ');\n';
+var blob = new Blob([body], {type: 'text/javascript'});
+return URL.createObjectURL(blob);
+}
+function wrapConstructor(real) {
+var Wrapped = function (url, options) {
+var next = options && typeof options === 'object' ? Object.assign({}, options) : options;
+var type = next && next.type === 'module' ? 'module' : 'classic';
+var wrapped = null;
+try {
+wrapped = makeURL(url, type);
+return new real(wrapped, next);
+} catch (e) {
+if (wrapped) {
+try { URL.revokeObjectURL(wrapped); } catch (ignore) { /* ignore */ }
+}
+return new real(url, options);
+}
+finally {
+if (wrapped) setTimeout(function () {
+try { URL.revokeObjectURL(wrapped); } catch (ignore) { /* ignore */ }
+}, 30000);
+}
+};
+try { Wrapped.prototype = real.prototype; } catch (e) { /* ignore */ }
+return hide(Wrapped);
+}
+try {
+if (globalThis.Worker) {
+Object.defineProperty(globalThis, 'Worker', {
+value: wrapConstructor(globalThis.Worker), writable: true, configurable: true
+});
+}
+if (globalThis.SharedWorker) {
+Object.defineProperty(globalThis, 'SharedWorker', {
+value: wrapConstructor(globalThis.SharedWorker), writable: true, configurable: true
+});
+}
+globalThis.__FPS_WORKER_SHIM__ = true;
+} catch (e) { /* worker constructor is locked down */ }
+}
+function applyPersona(persona) {
 if (!persona) return;
 globalThis.__FPS_APPLIED__ = persona.seed;
 var canvasSeed = (persona.canvasSeed | 0) || (((persona.seed | 0) ^ 0x5BF03635) >>> 0) || 1;
@@ -221,64 +603,7 @@ patchOn(screenProto, 'pixelDepth', persona.colorDepth || 24);
 patchOn([Window.prototype], 'devicePixelRatio', persona.pixelRatio || 1);
 patchOn([Window.prototype], 'outerWidth', persona.screenX);
 patchOn([Window.prototype], 'outerHeight', persona.screenY);
-var defaultZoneInstances = typeof WeakSet === 'function' ? new WeakSet() : null;
-wrapMethod(Intl.DateTimeFormat.prototype, 'resolvedOptions', function (original) {
-return function resolvedOptions() {
-var options = original.call(this);
-try {
-if (!defaultZoneInstances || defaultZoneInstances.has(this)) {
-options.timeZone = timezone;
-if (persona.languagesZ && persona.languagesZ.length) {
-options.locale = persona.languagesZ[0];
-}
-}
-} catch (e) { /* ignore */ }
-return options;
-};
-});
-// resolvedOptions alone is not enough: format() still used the host zone.
-// Default an omitted timeZone to the persona, but respect an explicit one.
-if (globalThis.Intl && typeof Intl.DateTimeFormat === 'function') {
-var RealDateTimeFormat = Intl.DateTimeFormat;
-var DateTimeFormat = function DateTimeFormat(locales, options) {
-var next = options && typeof options === 'object' ? Object.assign({}, options) : {};
-var implicit = !next.timeZone;
-if (implicit) next.timeZone = timezone;
-try {
-var instance = new RealDateTimeFormat(locales, next);
-if (implicit && defaultZoneInstances) defaultZoneInstances.add(instance);
-return instance;
-} catch (e) {
-return new RealDateTimeFormat(locales, options);
-}
-};
-try {
-DateTimeFormat.prototype = RealDateTimeFormat.prototype;
-DateTimeFormat.supportedLocalesOf = RealDateTimeFormat.supportedLocalesOf;
-} catch (e) { /* ignore */ }
-hide(DateTimeFormat);
-try {
-Object.defineProperty(Intl, 'DateTimeFormat', {
-value: DateTimeFormat, writable: true, configurable: true
-});
-} catch (e) { /* ignore */ }
-}
-wrapMethod(Date.prototype, 'getTimezoneOffset', function () {
-return function getTimezoneOffset() {
-return -offsetMinutes(timezone, new Date(this.getTime()));
-};
-});
-['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach(function (name) {
-wrapMethod(Date.prototype, name, function (original) {
-return function () {
-var args = Array.prototype.slice.call(arguments);
-var options = args[1] && typeof args[1] === 'object' ? Object.assign({}, args[1]) : {};
-if (!options.timeZone) options.timeZone = timezone;
-args[1] = options;
-return original.apply(this, args);
-};
-});
-});
+applyTimeAndDate(globalThis, persona, hide, wrapMethod);
 var geo = persona.geo || null;
 var watchCounter = 1;
 if (geo && globalThis.Geolocation) {
@@ -459,11 +784,12 @@ if (random() < 0.3) array[i] = (array[i] + (random() < 0.5 ? 1 : -1) + 256) % 25
 };
 });
 });
+installWorkerShim(persona, hide);
 }
-globalThis.__FPS_APPLY__ = apply;
+globalThis.__FPS_APPLY__ = applyPersona;
 if (globalThis.__FPS_PERSONA__) {
 try {
-apply(globalThis.__FPS_PERSONA__);
+applyPersona(globalThis.__FPS_PERSONA__);
 } catch (e) {
 if (typeof console !== 'undefined' && console.warn) console.warn('fp-spoof: apply failed', e);
 }

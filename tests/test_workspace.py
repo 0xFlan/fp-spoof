@@ -215,7 +215,7 @@ def test_workspace_cli_export_import(home):
     assert exported.returncode == 0, exported.stderr
     payload = json.loads(target.read_text())
     assert payload["version"] == 1
-    assert len(payload["personas"]) == 8
+    assert len(payload["personas"]) == 15
     assert "username" not in target.read_text()
 
     imported = subprocess.run(

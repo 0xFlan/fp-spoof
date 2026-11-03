@@ -210,6 +210,15 @@ padding: 10px 2px;
 #advanced:hover { color: var(--accent-press); }
 .status { margin: 0; font-size: 11px; color: var(--muted); min-height: 14px; }
 .status:empty { display: none; }
+.first-run {
+border-top: 1px solid var(--hair);
+padding-top: 9px;
+}
+.first-run h2 { color: var(--text); }
+.first-run p { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+.first-run code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+#first-run-advanced { color: var(--accent); font-size: 12px; padding: 2px 0; }
+#first-run-advanced:hover { color: var(--accent-press); }
 .hint { margin: 0; font-size: 11px; color: var(--muted); }
 .switch {
 position: relative;
@@ -315,6 +324,14 @@ white-space: nowrap;
 }
 #quick-save { color: var(--accent); font-size: 12px; padding: 2px 0; flex: none; }
 #quick-save:hover { color: var(--accent-press); }
+.tune-actions { display: flex; justify-content: flex-end; }
+#tune-noise, #verify {
+color: var(--accent);
+font-size: 11px;
+padding: 2px 0;
+flex: none;
+}
+#tune-noise:hover, #verify:hover { color: var(--accent-press); }
 .shuffle-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .shuffle-row button {
 background: var(--surface);

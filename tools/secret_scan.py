@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Iterable, List, Tuple
@@ -79,6 +80,20 @@ def scan_path(path: Path) -> List[Tuple[str, str]]:
                 except (KeyError, UnicodeDecodeError):
                     continue
                 findings.extend(_scan_text(name, text))
+        return findings
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path, "r:*") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                handle = archive.extractfile(member)
+                if handle is None:
+                    continue
+                try:
+                    text = handle.read().decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                findings.extend(_scan_text(member.name, text))
         return findings
     return _scan_text(str(path), path.read_text(encoding="utf-8"))
 

@@ -3,34 +3,39 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from tools import build_release
+from tools import portable_scan
 from tools import secret_scan
 
 
 def test_secret_scan_accepts_the_real_artifact(tmp_path):
-    report = build_release.build(tmp_path / "dist")
-    zip_path = Path(report["zip"])
+    out = tmp_path / "dist"
+    report = build_release.build(out)
+    zip_path = out / report["zip"]
     assert zip_path.exists()
     assert secret_scan.scan_path(zip_path) == []
     digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
     assert digest == report["sha256"]
-    checksum = Path(report["checksum"]).read_text()
+    checksum = (out / report["checksum"]).read_text()
     assert digest in checksum
 
 
 def test_release_zip_matches_the_runtime_tree_byte_for_byte(tmp_path):
-    report = build_release.build(tmp_path / "dist")
+    out = tmp_path / "dist"
+    report = build_release.build(out)
     expected = {
         str(path.relative_to(build_release.EXTENSION)): path.read_bytes()
         for path in build_release.runtime_files()
     }
-    with zipfile.ZipFile(report["zip"]) as archive:
+    with zipfile.ZipFile(out / report["zip"]) as archive:
         assert set(archive.namelist()) == set(expected)
         assert {name: archive.read(name) for name in expected} == expected
     assert json.loads((build_release.EXTENSION / "manifest.json").read_text())["version"] == report["version"]
@@ -53,8 +58,9 @@ def test_release_version_requires_a_readme_marker(tmp_path, monkeypatch):
 
 
 def test_release_zip_contains_only_runtime_assets_and_metadata(tmp_path):
-    report = build_release.build(tmp_path / "dist")
-    names = set(zipfile.ZipFile(report["zip"]).namelist())
+    out = tmp_path / "dist"
+    report = build_release.build(out)
+    names = set(zipfile.ZipFile(out / report["zip"]).namelist())
     assert "manifest.json" in names
     assert "personas.json" in names
     assert "src/patch.js" in names
@@ -67,9 +73,30 @@ def test_release_zip_contains_only_runtime_assets_and_metadata(tmp_path):
     assert not any(name.endswith(".pyc") or "__pycache__" in name for name in names)
     assert not any(name.endswith(".map") for name in names)
     assert not any(name.startswith(".") for name in names)
-    meta = json.loads((Path(report["zip"]).parent / "release.json").read_text())
+    meta = json.loads((out / "release.json").read_text())
     assert meta["version"] == report["version"]
-    assert meta["bytes"] == Path(report["zip"]).stat().st_size
+    assert meta["bytes"] == (out / report["zip"]).stat().st_size
+
+
+def test_release_report_paths_are_relative_and_artifact_tree_is_portable(tmp_path):
+    out = tmp_path / "dist"
+    report = build_release.build(out)
+    assert report["zip"] == Path(report["zip"]).name
+    assert report["checksum"] == Path(report["checksum"]).name
+    assert not Path(report["zip"]).is_absolute()
+    assert not Path(report["checksum"]).is_absolute()
+    assert portable_scan.scan_path(out) == []
+
+
+def test_portable_scan_rejects_local_paths_in_zip(tmp_path):
+    planted = tmp_path / "leak.zip"
+    with zipfile.ZipFile(planted, "w") as archive:
+        archive.writestr("release.json", json.dumps({
+            "zip": "/" + "Users/alice/fp-spoof/dist/fp-spoof-extension-0.4.0.zip"
+        }))
+    findings = portable_scan.scan_path(planted)
+    assert findings
+    assert any("local absolute path" in message for _, message in findings)
 
 
 def test_secret_scan_fails_on_a_planted_credential(tmp_path):
@@ -83,10 +110,41 @@ def test_secret_scan_fails_on_a_planted_credential(tmp_path):
     assert any("username" in message or "credential" in message for _, message in findings)
 
 
+def test_portable_scan_rejects_machine_identity_in_a_directory(tmp_path):
+    planted = tmp_path / "staging"
+    planted.mkdir()
+    (planted / "release.json").write_text(
+        json.dumps({"home": "/" + "home/alice/.fp-spoof"}), encoding="utf-8"
+    )
+    assert portable_scan.scan_path(planted)
+
+
+def test_secret_scan_checks_tar_gz_members(tmp_path):
+    planted = tmp_path / "planted.tar.gz"
+    payload = json.dumps({
+        "personas": {"leak": {"proxy": {"username": "alice", "password": "s3cret"}}}
+    }).encode()
+    with tarfile.open(planted, "w:gz") as archive:
+        info = tarfile.TarInfo("bundle/personas.json")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    assert secret_scan.scan_path(planted)
+
+
 def test_secret_scan_fails_on_a_planted_proxy_url(tmp_path):
     planted = tmp_path / "url.txt"
     planted.write_text("proxy=socks5://alice:s3cret@10.0.0.1:1080", encoding="utf-8")
     assert secret_scan.scan_path(planted)
+
+
+def test_secret_scan_accepts_a_clean_tar_gz(tmp_path):
+    clean = tmp_path / "clean.tar.gz"
+    payload = b'{"personas": {"safe": {}}}\n'
+    with tarfile.open(clean, "w:gz") as archive:
+        info = tarfile.TarInfo("bundle/personas.json")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    assert secret_scan.scan_path(clean) == []
 
 
 def test_secret_scan_catches_mixed_case_and_username_only_forms(tmp_path):

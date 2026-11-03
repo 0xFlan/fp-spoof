@@ -79,6 +79,14 @@ def test_launcher_flags_follow_the_mode():
     assert proxy_args({"scheme": "bogus"}) == []
 
 
+def test_webrtc_guard_off_removes_launcher_udp_policy():
+    proxy = {"scheme": "socks5", "host": "10.0.0.5", "port": 1080}
+    policy = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    assert policy in proxy_args(proxy)
+    assert policy in proxy_args(proxy, {"webrtcPolicy": "filter"})
+    assert policy not in proxy_args(proxy, {"webrtcPolicy": "off"})
+
+
 def test_provider_url_and_modes_persist_through_the_cli(isolated):
     from api.cli import main
 

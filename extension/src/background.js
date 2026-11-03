@@ -1,5 +1,5 @@
 import { readState, mergePersona, check, summarise, effectiveActive, parseImport } from './schema.js';
-import { applyNetwork, installProxyAuth } from './network.js';
+import { applyNetwork, installProxyAuth, webrtcPolicy } from './network.js';
 import { applyWorkspace, validateWorkspace, redactPersona } from './workspace.js';
 let activeProxy = null;
 self.__FPS_APPLY_NETWORK__ = async (api, persona) => {
@@ -187,7 +187,7 @@ locks: state.locks || [],
 overrides: state.overrides || {},
 customised: !!(state.overrides || {})[active],
 proxy: (persona && persona.proxy) || null,
-webrtc: persona && persona.proxy ? 'disable_non_proxied_udp' : 'default',
+webrtc: webrtcPolicy((persona && persona.proxy) || null, persona),
 personas: Object.keys(mirror.personas),
 imported: Object.keys(state.imports || {}),
 updated: mirror.updated || null,
