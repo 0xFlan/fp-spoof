@@ -54,7 +54,7 @@ FIELDS = {
 
 CLI_COMMANDS = ["gen", "list", "show", "validate", "delete", "export", "stats",
                 "launch", "verify", "roll", "geo", "proxy", "vpn", "egress",
-                "diff", "extension"]
+                "diff", "extension", "agent"]
 CLI_IN_UI = {
     "gen": "devices rail (generated profiles) + Reset/reroll",
     "list": "devices rail",
@@ -72,6 +72,7 @@ CLI_IN_UI = {
     "egress": "#ro-ip + fps egress hint",
     "diff": "#diff-run comparing two stored personas in #diff-out",
     "extension": "extension path printed by fps extension",
+    "agent": "no GUI control by design: fps agent fetches URLs for scripts, not a browser control",
 }
 
 missing = []

@@ -2,6 +2,12 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- Added `fps agent`, a compliance-first fetch client for scripts and agents:
+  honest user agent, `robots.txt` and `Crawl-delay`, per-host spacing,
+  `Retry-After`/backoff on `429` and transient `5xx`, `ETag` revalidation, and
+  challenge/block detection that reports and stops. Documented in
+  [`docs/agent-browsing.md`](docs/agent-browsing.md).
+
 - Added the dated 2026-11-04 popup council decision and the guided **Tune
 device** panel: same-platform screen/DPR, CPU/memory, and GPU bundles; stable
 noise rotation; a fatal-coherence block; and a copied `fps verify` hand-off.

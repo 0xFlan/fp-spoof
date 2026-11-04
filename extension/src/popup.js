@@ -27,6 +27,14 @@ const locksBox = el('locks');
 const verdict = el('verdict');
 const summary = el('summary');
 const status = el('status');
+// A write that finishes after a newer one must not win. Every message bumps the
+// sequence, so a slow commit() cannot overwrite what a later click said.
+let statusSeq = 0;
+function say(text) {
+statusSeq += 1;
+status.textContent = text;
+return statusSeq;
+}
 const quickNote = el('quick-note');
 const tuneNote = el('tune-note');
 const firstRun = el('first-run');
@@ -238,6 +246,7 @@ state = { ...state, ...(result.state || {}) };
 return result;
 }
 async function commit(next, message) {
+const seq = ++statusSeq;
 const name = state.active;
 const base = mirror.personas[name];
 if (!base) return false;
@@ -261,7 +270,9 @@ await persist({ overrides });
 await send({ type: 'applyNow' });
 renderSummary();
 renderQuick();
+if (seq === statusSeq) {
 status.textContent = message + (info.level === 'warn' ? ' Warning: ' + info.text + '.' : '');
+}
 return true;
 }
 async function applyTune(group, value) {
@@ -303,11 +314,14 @@ await commit(next, 'Tuned ' + group + '. Reload to apply.');
 }
 async function copyVerify() {
 const command = 'fps verify --extension --name ' + (state.active || 'NAME');
+// Speak before the clipboard call: a permission that never settles must not
+// leave the popup showing whatever the previous action said.
+say('Run: ' + command);
 try {
 await navigator.clipboard.writeText(command);
-status.textContent = 'Copied: ' + command;
+say('Copied: ' + command);
 } catch (error) {
-status.textContent = 'Run: ' + command;
+say('Run: ' + command);
 }
 }
 

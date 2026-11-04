@@ -15,8 +15,9 @@ personas in a local database. It can apply a persona in two ways:
 **Release:** 0.4.0
 
 The generator and extension package no telemetry and make no network calls of
-their own. `fps egress` is an opt-in request to a third-party IP service, and
-`fps launch` opens the URL you choose. No account is required.
+their own. `fps egress` is an opt-in request to a third-party IP service,
+`fps agent` fetches only the URLs you pass it, and `fps launch` opens the URL
+you choose. No account is required.
 
 This README follows the plain-language principles of ISO 24495-1: make the
 information relevant, findable, understandable, and usable.
@@ -649,6 +650,7 @@ supported worker forms.
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
+| `fps agent URL...` | Fetch URLs as a polite automated client: honest user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -1056,6 +1058,16 @@ Do not use it to:
 - evade fraud controls on accounts you do not own;
 - scrape in violation of a site's terms;
 - run fake accounts at scale.
+
+### Automated browsing
+
+`fps agent` is the one command that speaks HTTP to a site. It does not change
+what the site sees; it changes how the client behaves: it identifies itself,
+obeys `robots.txt`, spaces requests per host, waits when a site answers `429`,
+revalidates unchanged pages, and stops at a challenge page. It never rotates
+identities to defeat bot detection, never solves a CAPTCHA, and never retries a
+`403`. Details and the exact boundaries are in
+[`docs/agent-browsing.md`](docs/agent-browsing.md).
 
 Use it on systems you own or have permission to test.
 

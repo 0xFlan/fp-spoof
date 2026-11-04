@@ -6,8 +6,8 @@ record cannot invalidate the hashes it contains.
 
 | Artifact | Size | SHA-256 |
 | --- | ---: | --- |
-| `fp_spoof-0.4.0-py3-none-any.whl` | 153163 bytes | `bb9365f2f11e409145ac210c60affb3f92816e7e145edb990c8402964d92b073` |
-| `fp_spoof-0.4.0.tar.gz` | 242386 bytes | `e4d08905111b212ed789a3a0af2d83891ab0a1280427a55ebde554d9bbfc6fda` |
+| `fp_spoof-0.4.0-py3-none-any.whl` | 160628 bytes | `8682e5b2552461f41387d013a64b74e80f0559a7779b9df84627c6ede9813cea` |
+| `fp_spoof-0.4.0.tar.gz` | 253428 bytes | `42c519127289fed6825994e0e208d98be3df582a52363507e3713264d7b5fb7e` |
 
 The wheel and sdist both contain the 21 required catalog and extension
 assets checked by `tools/check_dist.py`.

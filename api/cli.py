@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+from urllib.parse import urlsplit
 
 from fix.reconcile import describe, reconcile
 from fix.redact import redact_persona
@@ -783,6 +784,73 @@ def cmd_egress(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Fetch URLs as a polite automated client.
+
+    This is the opposite half of a persona: the persona changes what a site is
+    told about the device, while this command changes how the client behaves
+    toward the site. It obeys ``robots.txt``, spaces requests per host, honours
+    ``Retry-After``, revalidates with ETags, and stops at a challenge page.
+    """
+    from fpr.agent import AgentError, Fetcher
+
+    if args.delay < 0:
+        print("error: --delay cannot be negative", file=sys.stderr)
+        return 2
+    if args.max_bytes < 1:
+        print("error: --max-bytes must be at least 1", file=sys.stderr)
+        return 2
+
+    home = Path(os.environ.get("FPSPOOF_HOME") or (Path.home() / ".fp-spoof")).expanduser()
+    cache_dir = None if args.no_cache else Path(args.cache).expanduser() if args.cache else home / "agent-cache"
+    fetcher = Fetcher(
+        user_agent=args.user_agent,
+        delay=args.delay,
+        timeout=args.timeout,
+        max_bytes=args.max_bytes,
+        respect_robots=not args.ignore_robots,
+        cache_dir=cache_dir,
+    )
+
+    out_dir = Path(args.out).expanduser() if args.out else None
+    report: List[Dict[str, Any]] = []
+    failed = False
+    for index, url in enumerate(args.urls):
+        try:
+            result = fetcher.fetch(url)
+        except AgentError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        if not result["ok"]:
+            failed = True
+        if out_dir is not None and result["body"]:
+            parts = urlsplit(url)
+            slug = "%02d-%s%s" % (index, parts.netloc.replace(":", "_"),
+                                   Path(parts.path).suffix or ".html")
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                target = out_dir / slug
+                target.write_bytes(result["body"])
+                result.setdefault("notes", []).append("saved %s" % target)
+            except OSError as exc:
+                print("error: cannot write %s: %s" % (out_dir / slug, exc), file=sys.stderr)
+                return 1
+        report.append({key: value for key, value in result.items()
+                       if key not in ("body", "text")})
+        if not args.json:
+            state = "cached" if result["from_cache"] else "fresh"
+            print("%-6s %7.1f KB  %-6s  %s" % (
+                result["status"], result["bytes"] / 1024.0, state, url))
+            if result["reason"]:
+                print("       reason: %s" % result["reason"])
+            for note in result["notes"]:
+                print("       note: %s" % note)
+
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+    return 1 if failed else 0
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     left = store.get(args.left)
     right = store.get(args.right)
@@ -994,6 +1062,23 @@ def build_parser() -> argparse.ArgumentParser:
     egress_cmd.add_argument("--json", action="store_true")
     egress_cmd.add_argument("--endpoint", default=egress.ENDPOINT)
     egress_cmd.set_defaults(handler=cmd_egress)
+
+    agent_cmd = sub.add_parser("agent", help="fetch URLs as a polite automated client")
+    agent_cmd.add_argument("urls", nargs="+", metavar="URL")
+    agent_cmd.add_argument("--delay", type=float, default=1.0,
+                           help="minimum seconds between requests to one host (default 1)")
+    agent_cmd.add_argument("--timeout", type=float, default=15.0)
+    agent_cmd.add_argument("--max-bytes", type=int, default=4_000_000)
+    agent_cmd.add_argument("--user-agent", default=None,
+                           help="override the honest client identifier (add your contact address)")
+    agent_cmd.add_argument("--no-cache", action="store_true",
+                           help="keep cached bodies in memory only")
+    agent_cmd.add_argument("--cache", default=None, help="cache directory")
+    agent_cmd.add_argument("--ignore-robots", action="store_true",
+                           help="skip robots.txt checks; only for a site you own")
+    agent_cmd.add_argument("--out", default=None, help="write fetched bodies to this directory")
+    agent_cmd.add_argument("--json", action="store_true")
+    agent_cmd.set_defaults(handler=cmd_agent)
 
     diff_cmd = sub.add_parser("diff", help="show which fields differ between two personas")
     diff_cmd.add_argument("left")
