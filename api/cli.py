@@ -19,6 +19,7 @@ from fix.redact import redact_persona
 from fpr import assets, catalog, egress, geo as geodata, net, vpn
 from fpr.fingerprint import entropy_bits, gen, mean_distance
 from fpr.socks import Socks5Relay, SocksRelayError
+from fpr.version import version as package_version
 from models import store, workspace as workspace_store
 from verify.fingerprintjs_vX import fingerprint
 from verify.score import score as acceptance
@@ -467,7 +468,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             try:
                 from fpr.tlsbridge import find_ja3proxy
                 binary_tls = find_ja3proxy()
-            except Exception:
+            except (OSError, TlsBridgeError):
                 binary_tls = None
             print("bridge   %s" % (binary_tls or "not installed; go install github.com/LyleMi/ja3proxy/cmd/ja3proxy@latest"))
         return 0
@@ -1111,6 +1112,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
+    parser.add_argument("--version", action="version",
+                        version="fps %s" % package_version())
     args = parser.parse_args(argv)
     handler = getattr(args, "handler", None)
     if handler is None:

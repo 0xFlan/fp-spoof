@@ -12,12 +12,22 @@ credentials. Any failure exits non-zero.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSION = ROOT / "extension"
+
+
+def version() -> str:
+    """Project version, so artifact names never go stale after a bump."""
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+    if not match:
+        raise SystemExit("pyproject.toml has no project version")
+    return match.group(1)
 
 
 def run(label: str, command: list[str]) -> None:
@@ -41,8 +51,9 @@ def main() -> int:
     run("store package check", [sys.executable, "tools/store_check.py",
                                str(EXTENSION), str(ROOT / "dist" / zip_name)])
     run("python distributions", [sys.executable, "-m", "build", "--no-isolation"])
+    wheel = "fp_spoof-%s-py3-none-any.whl" % version()
     run("wheel secret scan", [sys.executable, "tools/secret_scan.py",
-                              str(ROOT / "dist" / "fp_spoof-0.4.0-py3-none-any.whl")])
+                              str(ROOT / "dist" / wheel)])
     run("portable artifact scan", [sys.executable, "tools/portable_scan.py", str(ROOT / "dist")])
     run("distribution asset audit", [sys.executable, "tools/check_dist.py", "--write"])
     print("CI passed")

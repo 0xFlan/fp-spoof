@@ -219,11 +219,11 @@ def _upsert_workspace_personas(payload: Dict[str, Any]) -> None:
             browser, platform, _ = _row_parts({"persona": persona})
             try:
                 bits = entropy_bits(persona)
-            except Exception:
+            except (TypeError, ValueError, KeyError):
                 bits = 0.0
             try:
                 score = fingerprint(persona)
-            except Exception:
+            except (TypeError, ValueError, KeyError):
                 score = 0.0
             store.upsert(
                 name=name,

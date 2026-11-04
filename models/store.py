@@ -18,6 +18,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,10 @@ CREATE TABLE IF NOT EXISTS profiles (
 );
 CREATE INDEX IF NOT EXISTS idx_profiles_pool ON profiles(pool, platform, browser);
 """
+
+BUSY_TIMEOUT_MS = 5000
+_BUSY_RETRIES = 4
+_BUSY_BACKOFF = 0.05
 
 _lock = threading.RLock()
 _connections: Dict[str, sqlite3.Connection] = {}
@@ -114,10 +119,37 @@ def _connect() -> sqlite3.Connection:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        # Two `fps` processes may write the same pool. SQLite's default of no
+        # wait turns that into an immediate "database is locked" failure.
+        conn.execute("PRAGMA busy_timeout=%d" % BUSY_TIMEOUT_MS)
         for suffix in ("", "-wal", "-shm"):
             ensure_private_file(Path(key + suffix))
         _connections[key] = conn
         return conn
+
+
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _write(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    """Run one write and commit it, retrying while another writer holds the lock.
+
+    ``busy_timeout`` covers the normal case inside SQLite itself; the retry
+    catches the WAL checkpoint and schema-lock windows that still surface as an
+    immediate error.
+    """
+    for attempt in range(_BUSY_RETRIES):
+        try:
+            cursor = conn.execute(sql, params)
+            conn.commit()
+            return cursor
+        except sqlite3.OperationalError as exc:
+            if attempt == _BUSY_RETRIES - 1 or not _is_busy(exc):
+                raise
+            time.sleep(_BUSY_BACKOFF * (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 def init_db() -> None:
@@ -169,7 +201,8 @@ def upsert(
     conn = _connect()
     now = _now()
     with _lock:
-        conn.execute(
+        _write(
+            conn,
             """
             INSERT INTO profiles (name, pool, browser, platform, persona,
                                   entropy_bits, score, hits, created, updated)
@@ -186,7 +219,6 @@ def upsert(
             (name, pool, browser, platform, _encode(persona),
              round(float(entropy), 4), round(float(fpjs), 4), int(hits), now, now),
         )
-        conn.commit()
     return name
 
 
@@ -222,8 +254,7 @@ def delete(name: str) -> bool:
     init_db()
     conn = _connect()
     with _lock:
-        cur = conn.execute("DELETE FROM profiles WHERE name = ?", (name,))
-        conn.commit()
+        cur = _write(conn, "DELETE FROM profiles WHERE name = ?", (name,))
     return cur.rowcount > 0
 
 
@@ -231,10 +262,11 @@ def bump_hits(name: str) -> None:
     init_db()
     conn = _connect()
     with _lock:
-        conn.execute(
-            "UPDATE profiles SET hits = hits + 1, updated = ? WHERE name = ?", (_now(), name)
+        _write(
+            conn,
+            "UPDATE profiles SET hits = hits + 1, updated = ? WHERE name = ?",
+            (_now(), name),
         )
-        conn.commit()
 
 
 def count() -> int:
@@ -243,6 +275,19 @@ def count() -> int:
     with _lock:
         row = conn.execute("SELECT COUNT(*) AS n FROM profiles").fetchone()
     return int(row["n"]) if row else 0
+
+
+def connection_info() -> Dict[str, Any]:
+    """Durability settings of the cached connection, for diagnostics."""
+    init_db()
+    conn = _connect()
+    with _lock:
+        return {
+            "path": str(db_path()),
+            "journal_mode": conn.execute("PRAGMA journal_mode").fetchone()[0],
+            "synchronous": int(conn.execute("PRAGMA synchronous").fetchone()[0]),
+            "busy_timeout_ms": int(conn.execute("PRAGMA busy_timeout").fetchone()[0]),
+        }
 
 
 def unique_name(prefix: str = "profile") -> str:

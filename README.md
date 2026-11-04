@@ -629,6 +629,7 @@ supported worker forms.
 | `fps gen` | Create and store personas. Options: `--all`, `-n`, `-b`, `-p`, `--seed`. |
 | `fps roll` | Create one new identity and check it before storing. |
 | `fps list` | List stored personas. |
+| `fps --version` | Print the installed version. |
 | `fps show NAME` | Show one persona in detail. |
 | `fps validate [NAME]` | Re-run consistency and entropy checks. |
 | `fps stats` | Show entropy and persona spread. |

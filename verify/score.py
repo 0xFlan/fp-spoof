@@ -30,11 +30,11 @@ def score(
     problems: List[str] = reconcile(profile)
     try:
         bits = entropy_bits(profile) if profile else 0.0
-    except Exception:
+    except (TypeError, ValueError, KeyError):
         bits = 0.0
     try:
         fp = fingerprint(profile) if profile else 0.0
-    except Exception:
+    except (TypeError, ValueError, KeyError):
         fp = 0.0
     details: Dict[str, Any] = {"fpjs": fp, "bits": bits, "errors": problems}
 

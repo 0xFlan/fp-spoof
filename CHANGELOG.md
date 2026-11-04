@@ -2,6 +2,13 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- Added `fps --version`. The version resolves through `fpr.version`, so the
+  CLI, the build scripts, and the extension manifest read one value.
+- The persona store now sets SQLite's `busy_timeout` and retries a write that
+  meets a lock, so two `fps` processes can share one pool without losing rows.
+- Narrowed three exception handlers in the validator and the workspace import
+  that could turn a programming error into a zero score.
+
 - Added `fps agent`, a fetch client for scripts and agents: declared user
   agent, `robots.txt` and `Crawl-delay`, per-host spacing,
   `Retry-After`/backoff on `429` and transient `5xx`, `ETag` revalidation, and
