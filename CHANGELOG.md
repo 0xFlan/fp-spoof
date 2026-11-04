@@ -2,6 +2,13 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- `fps workspace import` now refreshes `extension/personas.json` and the
+  document-start persona, with the workspace's active persona as the mirror's
+  default, so an imported workspace reaches the popup without a separate
+  `fps extension --sync`. `fps gen --name` is refused when the command would
+  create more than one profile, and `fps verify --extension` reports the
+  persona's own browser and platform instead of the parser defaults.
+
 - The popup's **Tune device** rows are generated from `TUNE_BUNDLES` in
   `extension/src/schema.js`, so each bundle's fields, option values, and labels
   have one declaration that the council decision names.

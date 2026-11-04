@@ -635,7 +635,7 @@ supported worker forms.
 | `fps stats` | Show entropy and persona spread. |
 | `fps export --out FILE` | Write a JSON bundle for another machine. Credentials are excluded. |
 | `fps workspace export --out FILE` | Write a versioned, credential-free workspace (personas, imports, overrides, pins, active state and settings). |
-| `fps workspace import FILE --mode merge` | Merge a workspace, or use `--mode replace` to replace workspace-owned state. |
+| `fps workspace import FILE --mode merge` | Merge a workspace (or `--mode replace`), then refresh the extension mirror and make the workspace's active persona its default. |
 | `fps delete NAME` | Delete a persona. |
 | `fps launch [NAME]` | Start a browser with the persona applied. Add `--tls` for the local uTLS bridge. |
 | `fps relay NAME` | Run a no-auth loopback SOCKS5 relay for an authenticated persona. |

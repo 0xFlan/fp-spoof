@@ -107,7 +107,8 @@ def mirror_path() -> Path:
     return extension_dir() / "personas.json"
 
 
-def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
+def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None,
+                 default_name: Optional[str] = None) -> Path:
     """Publish stored personas to the extension.
 
     The extension service worker reads this file so ``fps gen`` in a terminal is
@@ -129,10 +130,14 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
         previous = {}
     # Keep the shipped default across regenerations when it still exists.
     # Store iteration order follows row ids, which a clean gate can recreate
-    # differently; that must not rewrite a tracked file.
-    default = (previous.get("default")
-               if previous.get("default") in personas
-               else next(iter(personas), None))
+    # differently; that must not rewrite a tracked file. An import names the
+    # persona it activated, so the popup shows the workspace it just applied.
+    if default_name in personas:
+        default = default_name
+    else:
+        default = (previous.get("default")
+                   if previous.get("default") in personas
+                   else next(iter(personas), None))
     unchanged = (previous.get("default") == default and
                  previous.get("personas") == personas and
                  isinstance(previous.get("updated"), str))
@@ -169,6 +174,10 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
 def cmd_gen(args: argparse.Namespace) -> int:
     if args.count < 1:
         print("error: --count must be at least 1", file=sys.stderr)
+        return 2
+    if args.name and (args.all or args.count != 1):
+        print("error: --name needs exactly one profile; drop --all or use --count 1",
+              file=sys.stderr)
         return 2
     combos: List[tuple] = []
     if args.all:
@@ -393,6 +402,9 @@ def cmd_workspace_import(args: argparse.Namespace) -> int:
     print("%s workspace: %d personas, %d imports, active %s, %d locks, %d overrides" % (
         summary["mode"], summary["personas"], summary["imports"],
         summary["active"] or "none", summary["locks"], summary["overrides"]))
+    # Like gen/roll/delete, an import changes what the extension should show;
+    # without this the popup keeps a stale mirror until `fps extension --sync`.
+    print("extension mirror updated: %s" % write_mirror(default_name=summary["active"]))
     return 0
 
 
@@ -562,7 +574,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
         other = gen(random.Random(args.seed + 1), args.browser, args.platform)
 
     if not getattr(args, "json", False):
-        print("verifying %s on %s in %s" % (args.browser, args.platform, Path(binary).name))
+        # With --extension the persona decides the pair; printing the parser's
+        # defaults would describe a device the browser never emulated.
+        print("verifying %s on %s in %s" % (
+            persona.get("browser") or args.browser,
+            persona.get("platform") or args.platform,
+            Path(binary).name))
     try:
         result = verify_persona(
             persona,

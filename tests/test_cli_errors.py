@@ -69,6 +69,14 @@ def test_gen_requires_a_positive_count(count, env):
     _assert_clean_failure(_run(["gen", "-n", count, "--no-sync", "--json"], env))
 
 
+@pytest.mark.parametrize("widen", [["--count", "2"], ["--all"]])
+def test_gen_refuses_a_name_it_cannot_apply(widen, env):
+    """A --name that would be dropped for most rows must fail, not be ignored."""
+    result = _run(["gen", "--name", "only-one", "--no-sync", "--json"] + widen, env)
+    _assert_clean_failure(result)
+    assert "--name needs exactly one profile" in result.stderr
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -151,6 +159,31 @@ def test_verify_json_is_machine_readable(extension, tmp_path, monkeypatch, capsy
     parsed = json.loads(output)
     assert parsed["passed"] is True
     assert "checks passed" not in output
+
+
+def test_verify_banner_names_the_persona_it_loaded(tmp_path, monkeypatch, capsys):
+    mirror = tmp_path / "personas.json"
+    mirror.write_text(json.dumps({
+        "default": "sample",
+        "personas": {"sample": {"ua": "Mozilla/5.0",
+                                "browser": "safari", "platform": "ios"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(cli_module, "extension_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "launcher.launch.verify_persona",
+        lambda persona, **kwargs: {"checks": [{
+            "name": "sample", "ok": True, "expected": "a", "actual": "a",
+        }]},
+    )
+    args = argparse.Namespace(
+        browser="chrome", platform="windows", chrome="/fake/Chrome", seed=1,
+        headful=False, name=None, extension=True, tls=False,
+        tls_fingerprint=None, json=False,
+    )
+    assert cli_module.cmd_verify(args) == 0
+    output = capsys.readouterr().out
+    assert "verifying safari on ios" in output
+    assert "verifying chrome on windows" not in output
 
 
 def test_relay_rejects_impossible_ports_without_a_traceback(env):

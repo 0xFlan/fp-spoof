@@ -218,6 +218,14 @@ def test_workspace_cli_export_import(home):
     assert len(payload["personas"]) == 15
     assert "username" not in target.read_text()
 
+    # An import changes what the extension should show; remove the mirror so
+    # the assertion proves the import rebuilt it rather than leaving it alone.
+    mirror = home / "extension" / "personas.json"
+    bomb = home / "extension" / "src" / "persona.js"
+    assert mirror.exists() and bomb.exists()
+    mirror.unlink()
+    bomb.unlink()
+
     imported = subprocess.run(
         [sys.executable, "-m", "api.cli", "workspace", "import", str(target),
          "--mode", "replace"],
@@ -225,6 +233,11 @@ def test_workspace_cli_export_import(home):
     )
     assert imported.returncode == 0, imported.stderr
     assert "replace workspace" in imported.stdout
+    assert "extension mirror updated" in imported.stdout
+    synced = json.loads(mirror.read_text())
+    assert bomb.exists()
+    assert synced["default"] == workspace.load_state()["active"]
+    assert synced["default"] in synced["personas"]
 
 
 def test_write_state_tolerates_none_and_mirror_extra_is_redacted(home):

@@ -433,13 +433,16 @@ class ContextServer:
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
 
     def start(self) -> "ContextServer":
-        assert self._thread is not None
+        # Not an assert: `python -O` would strip it and leave an AttributeError.
+        if self._thread is None:
+            raise LaunchError("the context probe server has no thread")
         self._thread.start()
         return self
 
     @property
     def url(self) -> str:
-        assert self._httpd is not None
+        if self._httpd is None:
+            raise LaunchError("the context probe server is not running")
         host, port = self._httpd.server_address[:2]
         return "http://%s:%d" % (host, port)
 

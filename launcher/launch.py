@@ -658,7 +658,9 @@ class _ProbeServer:
 
     @property
     def url(self) -> str:
-        assert self._httpd is not None
+        # Not an assert: `python -O` would strip it and leave an AttributeError.
+        if self._httpd is None:
+            raise LaunchError("the verification probe server is not running")
         host, port = self._httpd.server_address[:2]
         return "http://%s:%d/" % (host, port)
 
