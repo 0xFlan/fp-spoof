@@ -137,9 +137,16 @@ def test_popup_offers_a_whole_identity_roll_and_a_route_to_network():
 
 def test_popup_offers_guided_bundles_and_a_verify_handoff():
     html = (EXTENSION / "src" / "popup.html").read_text()
-    for control in ("tune-screen", "tune-hardware", "tune-gpu", "tune-noise", "verify"):
-        assert 'id="%s"' % control in html, control
+    schema = (EXTENSION / "src" / "schema.js").read_text()
     popup = (EXTENSION / "src" / "popup.js").read_text()
+    # The rows are generated from the schema: the HTML holds the container and
+    # the bundle list lives in TUNE_BUNDLES / NOISE_BUNDLE.
+    assert 'id="tune-bundles"' in html
+    for key in ("screen", "hardware", "gpu", "noise"):
+        assert "key: '%s'" % key in schema, key
+    assert "el('tune-' + bundle.key)" in popup
+    assert 'id="tune-noise"' in html
+    assert 'id="verify"' in html
     assert "applyTune" in popup
     assert "copyVerify" in popup
     assert "fps verify --extension --name" in popup

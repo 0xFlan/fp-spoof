@@ -18,7 +18,12 @@ normaliseProxy,
 quickProxy,
 PLATFORM_LABEL,
 BROWSER_LABEL,
-LOCKABLE
+LOCKABLE,
+TUNE_BUNDLES,
+NOISE_BUNDLE,
+tuneChoices,
+tuneValue,
+tunePatch
 } from './schema.js';
 const el = (id) => document.getElementById(id);
 const enabledInput = el('enabled');
@@ -153,35 +158,38 @@ node.appendChild(option);
 node.value = current;
 node.disabled = !choices.length;
 }
+function tuneSelect(bundle) {
+const host = el('tune-bundles');
+if (!host) return null;
+const existing = el('tune-' + bundle.key);
+if (existing) return existing;
+const label = document.createElement('label');
+label.className = 'quick-field';
+const caption = document.createElement('span');
+caption.textContent = bundle.title;
+const select = document.createElement('select');
+select.id = 'tune-' + bundle.key;
+select.dataset.tune = bundle.key;
+select.addEventListener('change', () => applyTune(bundle, select.value));
+label.appendChild(caption);
+label.appendChild(select);
+host.appendChild(label);
+return select;
+}
 function renderTune() {
 const persona = resolved();
-const screenNode = el('tune-screen');
-const hardwareNode = el('tune-hardware');
-const gpuNode = el('tune-gpu');
-if (!screenNode || !hardwareNode || !gpuNode) return;
-if (!persona) {
-fillTuneSelect(screenNode, [], '');
-fillTuneSelect(hardwareNode, [], '');
-fillTuneSelect(gpuNode, [], '');
-if (tuneNote) tuneNote.textContent = '';
-return;
+for (const bundle of TUNE_BUNDLES) {
+const select = tuneSelect(bundle);
+if (!select) continue;
+fillTuneSelect(select,
+persona ? tuneChoices(bundle, mirror.personas, persona) : [],
+persona ? tuneValue(bundle, persona) : '');
 }
-const same = Object.values(mirror.personas).filter((p) => p && p.platform === persona.platform);
-const screens = [];
-const hardware = [];
-const gpus = [];
-for (const source of same) {
-const screenValue = JSON.stringify([source.screenX, source.screenY, source.pixelRatio]);
-screens.push({ value: screenValue, label: describeScreen(source) });
-const hardwareValue = JSON.stringify([source.hardwareConcurrency, source.deviceMemory]);
-hardware.push({ value: hardwareValue, label: source.hardwareConcurrency + ' cores / ' +
-(source.deviceMemory == null ? 'n/a' : source.deviceMemory + ' GB') });
-if (source.webglRenderer) gpus.push({ value: source.webglRenderer, label: shortGpu(source) });
+if (tuneNote) {
+tuneNote.textContent = persona
+? 'Bundled picks keep screen, CPU, and GPU coherent.'
+: '';
 }
-fillTuneSelect(screenNode, screens, JSON.stringify([persona.screenX, persona.screenY, persona.pixelRatio]));
-fillTuneSelect(hardwareNode, hardware, JSON.stringify([persona.hardwareConcurrency, persona.deviceMemory]));
-fillTuneSelect(gpuNode, gpus, persona.webglRenderer || '');
-if (tuneNote) tuneNote.textContent = 'Bundled picks keep screen, CPU, and GPU coherent.';
 }
 function renderSummary() {
 const persona = resolved();
@@ -275,42 +283,17 @@ status.textContent = message + (info.level === 'warn' ? ' Warning: ' + info.text
 }
 return true;
 }
-async function applyTune(group, value) {
+async function applyTune(bundle, value) {
 const persona = resolved();
 if (!persona) return;
-if ((state.locks || []).includes(group)) {
-status.textContent = group + ' is pinned \u2014 unpin it to tune.';
+if ((state.locks || []).includes(bundle.key)) {
+status.textContent = bundle.title + ' is pinned \u2014 unpin it to tune.';
 renderTune();
 return;
 }
-let decoded = null;
-if (group !== 'gpu') {
-try { decoded = JSON.parse(value); } catch (error) { return; }
-}
-const source = Object.values(mirror.personas).find((p) => {
-if (!p || p.platform !== persona.platform) return false;
-if (group === 'screen') {
-return JSON.stringify([p.screenX, p.screenY, p.pixelRatio]) === value;
-}
-if (group === 'hardware') {
-return JSON.stringify([p.hardwareConcurrency, p.deviceMemory]) === value;
-}
-return p.webglRenderer === value;
-});
-if (!source) return;
-const next = { ...persona };
-if (group === 'screen') {
-next.screenX = decoded[0];
-next.screenY = decoded[1];
-next.pixelRatio = decoded[2];
-} else if (group === 'hardware') {
-next.hardwareConcurrency = decoded[0];
-next.deviceMemory = decoded[1];
-} else if (group === 'gpu') {
-next.webglRenderer = source.webglRenderer;
-next.webglVendor = source.webglVendor;
-}
-await commit(next, 'Tuned ' + group + '. Reload to apply.');
+const patch = tunePatch(bundle, value);
+if (!patch) return;
+await commit({ ...persona, ...patch }, 'Tuned ' + bundle.key + '. Reload to apply.');
 }
 async function copyVerify() {
 const command = 'fps verify --extension --name ' + (state.active || 'NAME');
@@ -472,10 +455,7 @@ el('quick-save').addEventListener('click', saveQuick);
 document.querySelectorAll('[data-shuffle]').forEach((button) => {
 button.addEventListener('click', () => shuffle(button.dataset.shuffle));
 });
-el('tune-screen').addEventListener('change', () => applyTune('screen', el('tune-screen').value));
-el('tune-hardware').addEventListener('change', () => applyTune('hardware', el('tune-hardware').value));
-el('tune-gpu').addEventListener('change', () => applyTune('gpu', el('tune-gpu').value));
-el('tune-noise').addEventListener('click', () => shuffle('noise'));
+el('tune-noise').addEventListener('click', () => shuffle(NOISE_BUNDLE.key));
 el('verify').addEventListener('click', copyVerify);
 el('network-link').addEventListener('click', () => {
 chrome.tabs.create({ url: chrome.runtime.getURL('src/options.html') + '#network' });

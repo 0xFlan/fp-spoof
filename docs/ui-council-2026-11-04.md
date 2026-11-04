@@ -288,6 +288,10 @@ visibly rejected. A warning is not a rejection: it is a saved, visible caveat.
 
 ## 5. What the implementation must prove
 
+- The panel's bundles are declared once in `extension/src/schema.js`
+  (`TUNE_BUNDLES` and `NOISE_BUNDLE`): each bundle names its fields, its option
+  value and label, and the popup builds its rows from that table. No bundle
+  exists only in the DOM.
 - The popup exposes the four bundles and no IP/TLS/raw-identity fields.
 - The shipped mirror and `fps gen --all` provide at least two whole-persona
   screen/DPR variants per desktop platform, all validated by the same checker;

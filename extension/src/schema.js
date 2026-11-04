@@ -448,6 +448,73 @@ canvasSeed: mix(persona.canvasSeed || 1),
 audioSeed: mix(persona.audioSeed || 2)
 };
 }
+export const TUNE_BUNDLES = [
+{
+key: 'screen',
+title: 'Screen & pixel ratio',
+fields: ['screenX', 'screenY', 'pixelRatio'],
+value(persona) {
+return [persona.screenX, persona.screenY, Number(persona.pixelRatio)];
+},
+describe(persona) {
+return describeScreen(persona);
+}
+},
+{
+key: 'hardware',
+title: 'CPU & memory',
+fields: ['hardwareConcurrency', 'deviceMemory'],
+value(persona) {
+return [persona.hardwareConcurrency,
+persona.deviceMemory == null ? null : Number(persona.deviceMemory)];
+},
+describe(persona) {
+return persona.hardwareConcurrency + ' cores / ' +
+(persona.deviceMemory == null ? 'n/a' : persona.deviceMemory + ' GB');
+}
+},
+{
+key: 'gpu',
+title: 'GPU renderer',
+fields: ['webglRenderer', 'webglVendor'],
+value(persona) {
+return [persona.webglRenderer || '', persona.webglVendor || ''];
+},
+describe(persona) {
+return shortGpu(persona);
+}
+}
+];
+export const NOISE_BUNDLE = {
+key: 'noise',
+title: 'Noise',
+fields: ['canvasSeed', 'audioSeed'],
+action: 'Rotate noise'
+};
+export function tuneValue(bundle, persona) {
+return JSON.stringify(bundle.value(persona));
+}
+export function tuneChoices(bundle, personas, active) {
+if (!active) return [];
+const seen = new Set();
+const out = [];
+for (const source of Object.values(personas || {})) {
+if (!source || source.platform !== active.platform) continue;
+const value = tuneValue(bundle, source);
+if (seen.has(value)) continue;
+seen.add(value);
+out.push({ value, label: bundle.describe(source) });
+}
+return out;
+}
+export function tunePatch(bundle, value) {
+let decoded;
+try { decoded = JSON.parse(value); } catch (error) { return null; }
+if (!Array.isArray(decoded) || decoded.length !== bundle.fields.length) return null;
+const patch = {};
+bundle.fields.forEach((field, index) => { patch[field] = decoded[index]; });
+return patch;
+}
 export function describeDevice(persona) {
 if (!persona) return 'no persona';
 const os = PLATFORM_LABEL[persona.platform] || persona.platform || '?';

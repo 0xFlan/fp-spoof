@@ -2,6 +2,10 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- The popup's **Tune device** rows are generated from `TUNE_BUNDLES` in
+  `extension/src/schema.js`, so each bundle's fields, option values, and labels
+  have one declaration that the council decision names.
+
 - Added `fps --version`. The version resolves through `fpr.version`, so the
   CLI, the build scripts, and the extension manifest read one value.
 - The persona store now sets SQLite's `busy_timeout` and retries a write that
