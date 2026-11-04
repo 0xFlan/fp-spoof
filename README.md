@@ -932,10 +932,13 @@ when you store more personas. `tools/slim_extension.py` removes indentation and
 blank lines from the shipped scripts. It does not remove any control; the
 capability audit still reports zero missing IDs.
 
-A clean-tree wheel and sdist are audited with
-`python tools/check_dist.py --write`. Exact artifact sizes and SHA-256 digests
-are recorded in [`DIST_ARTIFACTS.md`](DIST_ARTIFACTS.md). That record is excluded
-from the distributions, so updating it cannot invalidate its own hashes.
+A clean-tree wheel and sdist are audited with `python tools/check_dist.py`.
+`python tools/check_dist.py --write` refreshes the exact artifact sizes and
+SHA-256 digests in [`DIST_ARTIFACTS.md`](DIST_ARTIFACTS.md); that record is
+excluded from the distributions, so updating it cannot invalidate its own
+hashes. `tools/ci.py` runs the audit without `--write`, because a check should
+not rewrite a tracked file. sdists embed file timestamps, so the digests differ
+between builds; the record is refreshed when a release is cut.
 
 The project bundles no dependencies. The launcher speaks CDP over a pipe, and
 the extension uses plain ES modules.

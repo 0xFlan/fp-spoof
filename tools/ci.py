@@ -55,7 +55,9 @@ def main() -> int:
     run("wheel secret scan", [sys.executable, "tools/secret_scan.py",
                               str(ROOT / "dist" / wheel)])
     run("portable artifact scan", [sys.executable, "tools/portable_scan.py", str(ROOT / "dist")])
-    run("distribution asset audit", [sys.executable, "tools/check_dist.py", "--write"])
+    # Audit only: a green run must not rewrite a tracked file. `--write` is a
+    # deliberate release step, because distribution digests are not reproducible.
+    run("distribution asset audit", [sys.executable, "tools/check_dist.py"])
     print("CI passed")
     return 0
 
