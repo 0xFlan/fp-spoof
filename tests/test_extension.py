@@ -448,7 +448,7 @@ assert(sameSocks.proxy.username === undefined, 'SOCKS5 must not carry credential
 const moved = quickProxy(withAuth, '10.0.0.5', 8080, 'socks5');
 assert(moved.proxy.scheme === 'socks5', 'a new SOCKS5 target must keep the chosen scheme');
 assert(moved.proxy.username === undefined, 'a new proxy target must not receive old credentials');
-assert(ipSummary(base) === IP_NOTE, 'without a proxy the limit stays honest');
+assert(ipSummary(base) === IP_NOTE, 'without a proxy the limit is reported unchanged');
 assert(derived(base).orientation.type === 'landscape-primary', 'orientation follows the screen');
 assert(nextIdentity(['a', 'b'], 'a') === 'b', 'a whole roll must land on a different persona');
 assert(nextIdentity(['a'], 'a') === 'a', 'a single persona cannot be rolled elsewhere');

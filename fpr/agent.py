@@ -1,23 +1,20 @@
-"""Polite fetch layer for automated browsing.
+"""Fetch client for automated browsing.
 
 Facet's browser side changes what a site can see about the device. This module
-changes the other half of the problem: how an automated client behaves toward
-the site, which is what actually decides whether the site is willing to serve
-it.
+covers the other half: how an automated client sends its requests, which is
+what decides whether a site answers them.
 
-* the client identifies itself honestly instead of pretending to be a person;
-* ``robots.txt`` is fetched once per origin and obeyed;
+* the client sends a declared identifier with a contact URL;
+* ``robots.txt`` is fetched once per origin and checked before each request;
 * requests to one host are spaced out, including a site's ``Crawl-delay``;
 * ``429``/``502``/``503``/``504`` are retried after the site's
-  ``Retry-After`` or a growing backoff, never faster;
+  ``Retry-After`` or a growing backoff;
 * unchanged pages are revalidated with ``ETag``/``Last-Modified`` instead of
   downloaded again;
 * a challenge or block page is reported as a block and stops there.
 
-It deliberately does not impersonate a browser, rotate fingerprints to look
-human, solve CAPTCHAs, or retry a refusal. Those are the mechanisms a site
-uses to keep automated traffic out of parts it did not open, and defeating them
-is not a compliance layer. If a site wants an API, use the API.
+``--ignore-robots`` skips the robots check; every other behaviour above is a
+request-shaping default that the flags in ``fps agent --help`` control.
 """
 
 from __future__ import annotations
@@ -36,7 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-DEFAULT_AGENT = "Facet-Agent/0.4 (+https://github.com/0xFlan/fp-spoof; polite fetcher)"
+DEFAULT_AGENT = "Facet-Agent/0.4 (+https://github.com/0xFlan/fp-spoof)"
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_DELAY = 1.0
 DEFAULT_MAX_BYTES = 4_000_000
@@ -57,7 +54,7 @@ BLOCK_MARKERS = (
 
 
 class AgentError(ValueError):
-    """Raised for input this client refuses to send (bad scheme, empty URL)."""
+    """Raised for input this client cannot send (bad scheme, empty URL)."""
 
 
 # --------------------------------------------------------------------------
@@ -221,7 +218,7 @@ class Fetcher:
         clock: Any = time.monotonic,
         rng: Optional[random.Random] = None,
     ) -> None:
-        # ``None`` means "use the honest default", never "send no User-Agent".
+        # ``None`` means "use the default identifier", never "send no User-Agent".
         self.user_agent = user_agent or DEFAULT_AGENT
         self.delay = max(0.0, float(delay))
         self.timeout = float(timeout)
@@ -359,8 +356,7 @@ class Fetcher:
                 result["status"] = "robots-disallowed"
                 result["reason"] = "robots.txt disallows %s for this client" % path
                 result["notes"].append(
-                    "Nothing was fetched. Use the site's API, a sitemap it publishes, "
-                    "or ask the owner for access.")
+                    "Nothing was fetched. --ignore-robots skips this check.")
                 return result
             crawl = rules.delay(self.user_agent)
         else:
@@ -437,8 +433,7 @@ class Fetcher:
                 if attempt >= self.attempts:
                     result["blocked"] = status == 429
                     result["notes"].append(
-                        "The site is rate limiting this client. Slow down, cache, or "
-                        "use its API; retrying harder is what turns a limit into a block.")
+                        "The site is still rate limiting this client after retries.")
                     return result
                 if delay:
                     self.waited += delay
@@ -449,8 +444,7 @@ class Fetcher:
                           reason="HTTP %d" % status)
             if status in (401, 403, 407):
                 result["notes"].append(
-                    "The site refused this client. That is an access decision, not a "
-                    "fingerprint problem; ask the owner or use the API.")
+                    "Refused with HTTP %d; this status is not retried." % status)
             return result
 
         return result

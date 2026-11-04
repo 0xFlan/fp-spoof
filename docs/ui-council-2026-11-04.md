@@ -302,7 +302,7 @@ visibly rejected. A warning is not a rejection: it is a saved, visible caveat.
 - Canvas/audio hashes stay stable for the same persona and seed across repeat
   reads, reload, and browser restart.
 - The store package check still passes with the new popup.
-- The public store documentation separates public compliance material from
+- The public store documentation separates public submission material from
   private publisher operations without committing secrets.
 
 This is the decision the code implements.

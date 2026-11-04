@@ -2,8 +2,8 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
-- Added `fps agent`, a compliance-first fetch client for scripts and agents:
-  honest user agent, `robots.txt` and `Crawl-delay`, per-host spacing,
+- Added `fps agent`, a fetch client for scripts and agents: declared user
+  agent, `robots.txt` and `Crawl-delay`, per-host spacing,
   `Retry-After`/backoff on `429` and transient `5xx`, `ETag` revalidation, and
   challenge/block detection that reports and stops. Documented in
   [`docs/agent-browsing.md`](docs/agent-browsing.md).
@@ -64,8 +64,8 @@ persona mirror and its release fixtures.
   and seed a writable extension copy under `FPSPOOF_HOME`. Added archive asset
   audits and fresh-venv install coverage.
 - Added the three-reviewer UI council decision, conflict record, and verified
-  control-by-control GUI map in `docs/ui-council.md`, including honest IP,
-  WebRTC, TLS/JA3, font, and HTTP/2 limits.
+  control-by-control GUI map in `docs/ui-council.md`, including IP, WebRTC,
+  TLS/JA3, font, and HTTP/2 limits.
 - Wired the WebRTC leak guard through the launcher and the optional TLS bridge,
   so Off also removes Chrome's non-proxied-UDP flag.
 - Corrected user-facing WebRTC and proxy copy: local/private host candidates

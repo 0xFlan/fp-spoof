@@ -649,7 +649,7 @@ supported worker forms.
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
-| `fps agent URL...` | Fetch URLs as a polite automated client: honest user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -783,8 +783,7 @@ What happens:
   unauthenticated upstream or authenticated SOCKS5 instead.
 
 This bridge decrypts traffic on the machine running it and `ja3proxy` does not
-verify the upstream certificate. Use it only on systems you own or have
-explicit permission to test. It is not a replacement for a hardened VPN. The
+verify the upstream certificate. It is not a replacement for a hardened VPN. The
 uTLS presets also lag the installed Chrome release, and HTTP/2 settings are a
 separate fingerprint; changing JA3 does not make every transport signal match.
 The extension cannot use the bridge. The bridge is not started by default.
@@ -794,7 +793,7 @@ The extension cannot use the bridge. The bridge is not started by default.
 This project does not configure a VPN. It cannot start, stop, or verify a
 tunnel. A settings page that claimed otherwise would be misleading.
 
-Choosing **System / VPN** is the honest control. It removes this project's
+Choosing **System / VPN** is the direct control. It removes this project's
 proxy, and Chrome uses whatever route the operating system uses, including a
 VPN.
 
@@ -869,15 +868,13 @@ filtered; a peer can still learn the public address through STUN.
   credentials instead of pretending Chrome can send them.
 - **The TLS bridge is optional and external.** It needs `ja3proxy`, `openssl`,
   and Go to install. It decrypts traffic locally and does not verify the
-  upstream certificate. Do not use it for banking or other high-security
-  browsing. Authenticated HTTP upstreams are refused so their password cannot
-  be exposed in the child process's arguments.
+  upstream certificate. Authenticated HTTP upstreams are refused so their
+  password cannot be exposed in the child process's arguments.
 - **A VPN is not configured or verified.** `system` mode only stops this project
   from overriding the operating system route. Whether a tunnel is up is between
   you and the operating system. The IP row never claims otherwise.
 - **`fps vpn --sync` writes local interface names** to
-  `extension/data/vpn.json`. The file is ignored and excluded from releases;
-  do not commit it.
+  `extension/data/vpn.json`. The file is git-ignored and excluded from releases.
 - **`fps vpn` sees only clients with a command-line tool on `PATH`.** A
   GUI-only client can be connected while nothing is reported. It also does not
   prove that a tunnel carries traffic. `fps egress` observes that, and its

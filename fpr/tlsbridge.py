@@ -8,8 +8,7 @@ certificate errors stay scoped to this local bridge instead of being disabled
 globally.
 
 The bridge is deliberately opt-in.  It sees decrypted traffic, and the
-upstream certificate check in ja3proxy is relaxed; use it only on systems you
-own or have permission to test.
+upstream certificate check in ja3proxy is relaxed.
 """
 
 from __future__ import annotations

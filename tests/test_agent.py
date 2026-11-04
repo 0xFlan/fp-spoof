@@ -181,7 +181,7 @@ def test_the_client_identifies_itself(site):
     assert headers["User-Agent"].startswith("Facet-Agent/")
 
 
-def test_a_none_identity_falls_back_to_the_honest_default():
+def test_a_none_identity_falls_back_to_the_default_identifier():
     assert Fetcher(user_agent=None).user_agent == DEFAULT_AGENT
 
 

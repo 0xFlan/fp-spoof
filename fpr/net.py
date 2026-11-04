@@ -5,8 +5,8 @@ People get a proxy from a provider as one URL — ``socks5://user:pass@host:1080
 normalise it into what the extension applies.
 
 A VPN is deliberately *not* modelled as a proxy: it is configured in the
-operating system. Choosing ``system`` mode is the honest way to say "route like
-the OS does", which is what makes an OS-level VPN take effect.
+operating system. Choosing ``system`` mode says "route like the OS does",
+which is what makes an OS-level VPN take effect.
 """
 
 from __future__ import annotations

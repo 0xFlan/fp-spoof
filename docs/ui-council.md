@@ -79,7 +79,7 @@ dimensions will be re-rolled before the user presses the button, not after.
   a single "Shuffle selected" action. Pins still win; the chosen scope is
   visible before the action.
 - Status and error text must use the existing `role="status"` or
-  `aria-live="polite"` elements. Do not rely on color alone.
+  `aria-live="polite"` elements. Colour alone is not sufficient.
 - The layout must remain usable at 900 px and with `prefers-reduced-motion`.
 
 **Rejects:** a wall of 79 simultaneous controls, icon-only actions, a hidden
@@ -317,7 +317,7 @@ FULL-TAB ACTIVE-SLOT LEDGER
 | Per-site allowlist | A separate application and storage model; not in 0.4.x. |
 | Mandatory second Apply gate | Save writes overrides and syncs headers; Apply to this tab is an explicit tab refresh aid. |
 
-## 6. Honest limitations
+## 6. Limitations
 
 - **Public IP:** no control changes it. A proxy or OS-level VPN is the only
   egress control. The extension can configure a proxy; it cannot verify the

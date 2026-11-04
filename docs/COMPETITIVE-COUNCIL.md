@@ -2,9 +2,8 @@
 
 **Status:** accepted for positioning after 0.4.0
 
-**Scope:** competitive feature comparison, honest gap analysis, positioning, and
-the product name. This is product research, not legal advice or trademark
-clearance.
+**Scope:** competitive feature comparison, gap analysis, positioning, and
+the product name.
 
 **Research date:** 2026-11-03. Prices and published limits change; verify them
 before quoting. Vendor "undetectable" or "passed" claims are treated as vendor
@@ -27,7 +26,7 @@ Priya's strongest points:
 
 - a local SQLite store and an extension with no telemetry are more defensible
   than a larger feature list backed by a vendor cloud;
-- TLS/JA3, HTTP/2, fonts, and public IP are the honest boundary; claiming them
+- TLS/JA3, HTTP/2, fonts, and public IP are the stated boundary; claiming them
   casually would turn a useful research tool into a false promise;
 - the product should never use "anonymous," "undetectable," or "bypass" as a
   headline;
@@ -67,7 +66,7 @@ Tomas's strongest points:
   model; that is not a 0.4.0 checkbox;
 - `fp-spoof` and `fps` are already installed contracts; a display-name change
   must not break commands, package paths, or workspace JSON;
-- a name is not a feature; the product still has to be honest about what it
+- a name is not a feature; the product still has to be accurate about what it
   cannot spoof.
 
 ## 2. Competitive evidence
@@ -95,7 +94,7 @@ are table stakes, not differentiators.
 
 ### 2.2 Open-source and privacy tools
 
-| Tool | Architecture | What it actually does | Honest limit |
+| Tool | Architecture | What it actually does | Limit |
 | --- | --- | --- | --- |
 | **Camoufox** | Patched Firefox build; Playwright/Juggler; MPL-2.0 | C++-level navigator, screen, WebGL, audio, fonts, voices, WebRTC, timezone, geolocation; coherent generated identities | Firefox-shaped TLS and no Chromium/Client-Hints parity; self-described as still under development |
 | **BotBrowser** | Chromium core fork with profile bundles; MIT-style repo text, subscription-gated profiles | Deterministic Canvas/WebGL/WebGPU/audio, client hints, WebRTC, fonts, brand switching, stack-depth control | Profiles and builds are gated; practical use is commercial; host GPU/fonts still matter |
@@ -148,7 +147,7 @@ Facet 0.4.0 is a local-first browser-persona engine:
 - local-only operation with no account or telemetry;
 - deterministic, coherent personas rather than per-read noise;
 - an inspectable SQLite store and plain workspace JSON;
-- explicit, honest limits instead of an "undetectable" score;
+- explicit, stated limits instead of an "undetectable" score;
 - a free, MIT-licensed implementation with a CLI and CDP launcher;
 - optional transport work kept outside the extension and off by default;
 - a UI that exposes the difference between generated, customised, and applied
@@ -244,8 +243,7 @@ This makes the bare word weak as a trademark and hard to own in search. The
 decision is therefore **Facet with a two-word lockup**, not bare "Facet" on a
 generic `.com`. Candidate namespaces to check before launch: `facet.sh`,
 `facet.tools`, `getfacet.dev`, and `facet.build` (already in use by an unrelated
-project). A formal trademark and domain clearance search is still required;
-this document is not legal clearance.
+project).
 
 ### Backups and rejects
 
@@ -280,7 +278,7 @@ Use:
 - "proxy egress"
 - "known limits"
 
-Do not use:
+Terms the listing avoids:
 
 - "anonymous"
 - "untraceable"

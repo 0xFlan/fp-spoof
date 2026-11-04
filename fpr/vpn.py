@@ -1,7 +1,7 @@
 """Detected VPN tunnels — observed, never started.
 
 This project cannot bring a tunnel up or verify that one is carrying traffic,
-so it does the next honest thing: it looks for the clients people actually run,
+so it does the next useful thing: it looks for the clients people actually run,
 reports what those clients say about themselves, and lists the tunnel
 interfaces the OS exposes. That feeds the editor's "tunnels on this machine"
 readout and the System/VPN route, so a user can pick that route knowingly.

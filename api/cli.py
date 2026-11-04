@@ -785,11 +785,11 @@ def cmd_egress(args: argparse.Namespace) -> int:
 
 
 def cmd_agent(args: argparse.Namespace) -> int:
-    """Fetch URLs as a polite automated client.
+    """Fetch URLs with an automated client.
 
     This is the opposite half of a persona: the persona changes what a site is
-    told about the device, while this command changes how the client behaves
-    toward the site. It obeys ``robots.txt``, spaces requests per host, honours
+    told about the device, while this command changes how the client sends its
+    requests. It checks ``robots.txt``, spaces requests per host, honours
     ``Retry-After``, revalidates with ETags, and stops at a challenge page.
     """
     from fpr.agent import AgentError, Fetcher
@@ -1063,19 +1063,19 @@ def build_parser() -> argparse.ArgumentParser:
     egress_cmd.add_argument("--endpoint", default=egress.ENDPOINT)
     egress_cmd.set_defaults(handler=cmd_egress)
 
-    agent_cmd = sub.add_parser("agent", help="fetch URLs as a polite automated client")
+    agent_cmd = sub.add_parser("agent", help="fetch URLs with an automated client")
     agent_cmd.add_argument("urls", nargs="+", metavar="URL")
     agent_cmd.add_argument("--delay", type=float, default=1.0,
                            help="minimum seconds between requests to one host (default 1)")
     agent_cmd.add_argument("--timeout", type=float, default=15.0)
     agent_cmd.add_argument("--max-bytes", type=int, default=4_000_000)
     agent_cmd.add_argument("--user-agent", default=None,
-                           help="override the honest client identifier (add your contact address)")
+                           help="override the client identifier")
     agent_cmd.add_argument("--no-cache", action="store_true",
                            help="keep cached bodies in memory only")
     agent_cmd.add_argument("--cache", default=None, help="cache directory")
     agent_cmd.add_argument("--ignore-robots", action="store_true",
-                           help="skip robots.txt checks; only for a site you own")
+                           help="skip robots.txt checks")
     agent_cmd.add_argument("--out", default=None, help="write fetched bodies to this directory")
     agent_cmd.add_argument("--json", action="store_true")
     agent_cmd.set_defaults(handler=cmd_agent)

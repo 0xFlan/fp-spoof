@@ -31,8 +31,8 @@ FPSPOOF_CHROME="/path/to/Brave Browser" fps verify --extension \
 FPSPOOF_CHROME="/path/to/Microsoft Edge" fps launch chrome-windows-0000
 ```
 
-Do not use a literal path from another machine in a release artifact. Use the
-path printed by your browser installation or the `--chrome` help text.
+A release artifact carries the path printed by your browser installation or by
+the `--chrome` help text, never a literal path from another machine.
 
 ## Shared package
 

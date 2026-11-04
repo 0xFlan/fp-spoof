@@ -28,8 +28,7 @@ It includes:
 Facet is not an anonymity tool. It does not change your public IP address and
 does not claim to defeat every fingerprinting or fraud system. TLS/JA3/JA4,
 HTTP/2, TCP, fonts, native GPU behavior, service workers, and public-IP
-spoofing remain outside its guarantee. Use a proxy or OS VPN for egress, and use
-Facet only on systems you own or have permission to test.
+spoofing remain outside its guarantee. Use a proxy or OS VPN for egress.
 
 ## Category
 
@@ -63,10 +62,10 @@ request headers in the browser, with optional local proxy and WebRTC controls.
 
 ## Submission notes
 
-- Upload `dist/fp-spoof-extension-0.4.0.zip`; do not upload the source tree or
-  `dist/release.json`.
+- The upload is `dist/fp-spoof-extension-0.4.0.zip`; the source tree and
+  `dist/release.json` are not part of it.
 - Use the permission justifications in `store/permissions.md`.
-- Keep the listing's limits visible; do not use “undetectable”, “anonymous”, or
-  “IP spoofing” claims.
+- The listing states the limits above and describes the extension without
+  “undetectable”, “anonymous”, or “IP spoofing” claims.
 - Brave does not need a separate listing; it installs from the Chrome Web Store.
 - Microsoft Edge uses the same ZIP in the Edge Add-ons dashboard.

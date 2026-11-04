@@ -645,8 +645,8 @@ def run_case(
     cross = ContextServer(top=False).start()
     session = None
     try:
-        # Deliberately do not use CDP's timezone override: this probe measures
-        # the shipped JavaScript Date/Intl patch, not Chrome's own override.
+        # This probe measures the shipped JavaScript Date/Intl patch, so it
+        # leaves CDP's timezone override off.
         session = launch(persona, url=top.url + "/", headless=True, chrome=chrome,
                          extension=extension, emulate_timezone=False)
         if extension and name:

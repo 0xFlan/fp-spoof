@@ -56,8 +56,8 @@ limits in the listing, README, and permission notes:
 - a proxy can see the traffic it carries, and proxy credentials are stored in
   the browser profile because Chrome needs them for authentication.
 
-Do not submit with a claim such as "undetectable", "anonymous", or "changes your
-IP address". Those claims are false for this product.
+The submission carries no claim such as "undetectable", "anonymous", or "changes
+your IP address"; those claims are false for this product.
 
 ## Store operations: public versus private
 
@@ -65,7 +65,7 @@ This public repository carries the material a reviewer or contributor needs to
 inspect and reproduce the package:
 
 - the extension source and manifest, including the package layout;
-- `tools/store_check.py` and the other compliance/packaging checks;
+- `tools/store_check.py` and the other packaging and policy checks;
 - `store/listing.md`, `store/permissions.md`, and the 1280x800 screenshot;
 - `PRIVACY.md`, the public privacy policy;
 - the public issue tracker used as the support URL.
@@ -79,8 +79,8 @@ system, never in this public history:
 - pricing, entitlement, refund, and billing configuration;
 - API keys, signing credentials, and any other secret value.
 
-Do not put a credential or private operations detail in a public issue, a
-commit, a screenshot, or a release ZIP. The public package checks stay public
+Credentials and private operations details stay out of public issues, commits,
+screenshots, and release ZIPs. The public package checks stay public
 because they are evidence; the account and commercial operations around them
 stay private. This repository does not contain or link to a private ops repo;
 that separation is an operational requirement, not a claim that such a repo has
