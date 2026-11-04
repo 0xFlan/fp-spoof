@@ -40,8 +40,7 @@ information relevant, findable, understandable, and usable.
 14. [GUI coverage audit](#14-gui-coverage-audit)
 15. [Project layout](#15-project-layout)
 16. [Tests](#16-tests)
-17. [Appropriate use](#17-appropriate-use)
-18. [License](#18-license)
+17. [License](#17-license)
 
 ## 1. What this project does
 
@@ -650,7 +649,7 @@ supported worker forms.
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
-| `fps agent URL...` | Fetch URLs as a polite automated client: honest user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. |
+| `fps agent URL...` | Fetch URLs as a polite automated client: honest user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -1048,30 +1047,7 @@ request that Chrome sent after `session.close()` could land in the next test's
 measurement window. Each test now gets a fresh port, and the session gets half a
 second to close before the assertion reads the listener.
 
-## 17. Appropriate use
-
-This is a privacy tool. It makes one browser profile look like many ordinary
-devices. It makes fingerprint-based tracking across sessions harder.
-
-Do not use it to:
-
-- evade fraud controls on accounts you do not own;
-- scrape in violation of a site's terms;
-- run fake accounts at scale.
-
-### Automated browsing
-
-`fps agent` is the one command that speaks HTTP to a site. It does not change
-what the site sees; it changes how the client behaves: it identifies itself,
-obeys `robots.txt`, spaces requests per host, waits when a site answers `429`,
-revalidates unchanged pages, and stops at a challenge page. It never rotates
-identities to defeat bot detection, never solves a CAPTCHA, and never retries a
-`403`. Details and the exact boundaries are in
-[`docs/agent-browsing.md`](docs/agent-browsing.md).
-
-Use it on systems you own or have permission to test.
-
-## 18. License
+## 17. License
 
 Facet is released under the MIT License. See [`LICENSE`](LICENSE).
 
