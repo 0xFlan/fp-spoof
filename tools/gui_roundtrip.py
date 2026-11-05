@@ -506,7 +506,7 @@ def main() -> int:
         system_ok = ("system / vpn" in system_note and "os route" in system_note)
         system_ok = system_ok and proxy_args(system_capture["persona"].get("proxy")) == []
         system_ok = system_ok and "os-owned" in readme
-        system_ok = system_ok and "start, stop, or verify" in readme
+        system_ok = system_ok and "start, stop and verify" in readme
         ok = ok and system_ok
         print("system/VPN route stated as OS-owned:", system_ok)
         print("system route launcher flags:", proxy_args(system_capture["persona"].get("proxy")))

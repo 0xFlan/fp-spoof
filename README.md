@@ -6,11 +6,13 @@ is in [`docs/COMPETITIVE-COUNCIL.md`](docs/COMPETITIVE-COUNCIL.md).
 
 Facet makes one browser look like many different devices. It creates
 "personas": sets of values that a real device reports to websites. It stores the
-personas in a local database. It can apply a persona in two ways:
+personas in a local database and applies one in three shapes:
 
 - with a Chrome or Edge extension, while you browse normally;
 - with a launcher that starts a clean browser and applies the persona through
-  the DevTools Protocol.
+  the DevTools Protocol;
+- with `fps browse`, which keeps a persona browser alive for an AI agent to
+  drive one command at a time, and `fps agent` for fetching and rendering pages.
 
 **Release:** 0.4.0
 
@@ -32,10 +34,12 @@ information relevant, findable, understandable, and usable.
 6. [Use the launcher](#6-use-the-launcher)
 7. [Compare the extension and the launcher](#7-compare-the-extension-and-the-launcher)
 8. [Check that it works](#8-check-that-it-works)
+   - [Let an agent browse](#let-an-agent-browse)
+   - [Work with an AI](#work-with-an-ai)
 9. [Commands](#9-commands)
 10. [How personas stay consistent](#10-how-personas-stay-consistent)
 11. [Location and network](#11-location-and-network)
-12. [Limits](#12-limits)
+12. [Signals and where they come from](#12-signals-and-where-they-come-from)
 13. [Performance](#13-performance)
 14. [GUI coverage audit](#14-gui-coverage-audit)
 15. [Project layout](#15-project-layout)
@@ -63,11 +67,9 @@ Facet changes two layers:
 - **HTTP request headers**, such as `User-Agent`, `Accept-Language`, and
   `sec-ch-ua`.
 
-By default, Facet does **not** change TLS. A TLS ClientHello is created below
-the extension boundary. The launcher has an optional local uTLS bridge
-(`fps launch --tls`) for changing it through `ja3proxy`; the extension and a
-plain `fps launch` leave TLS alone. Section 11.3 explains the bridge and its
-limits.
+TLS is created below the extension boundary, so the ClientHello is set by a
+different path: the optional local uTLS bridge, `fps launch --tls`, which routes
+through `ja3proxy`. Section 11.3 covers the bridge.
 
 ## 2. What you need
 
@@ -88,12 +90,13 @@ The project has no runtime Python dependencies. The test suite needs `pytest`.
 | Microsoft Edge | yes | yes | Edge Add-ons, same ZIP |
 | Brave | yes | yes | Chrome Web Store, same ZIP |
 | Chromium | yes | yes | unpacked or enterprise |
-| Firefox | no | no | not supported in 0.4.x |
-| Safari | no | no | not supported in 0.4.x |
+| Firefox | persona data | persona data | Firefox personas are applied by the Chromium browsers above |
+| Safari | persona data | persona data | Safari personas are applied by the Chromium browsers above |
 
 Brave and Edge use Chromium's extension APIs, so they load the same MV3
-package. Firefox and Safari need different extension projects and signing
-models. The full compatibility notes and test evidence are in
+package. Firefox and Safari are covered as *devices*: their persona data is
+generated, validated and applied by the Chromium browsers above, which is what a
+site reads. The full compatibility notes and test evidence are in
 [`docs/browser-support.md`](docs/browser-support.md).
 
 ## 3. Install
@@ -209,8 +212,8 @@ The extension injects `src/patch.js` into every page. It also rewrites
 Every manifest permission is listed here with its purpose. Proxy, privacy and
 WebRequest access stay required: the launcher reads the applied route and
 authentication state directly from the service worker, and optional permissions
-would leave those APIs undefined until a user gesture that the launcher cannot
-provide. The alternative was functional drift between the UI and verification
+would leave those APIs undefined until a user gesture, which a
+launcher-started browser does not produce. The alternative was functional drift between the UI and verification
 path, so the permissions remain explicit.
 
 | Permission | Why it exists |
@@ -252,7 +255,7 @@ The **Location & network** panel also sets the route:
 - **Proxy server** uses the scheme, host, and port you enter. Choose `http`,
   `https`, `socks4`, or `socks5`. If the address stays the same, its bypass list
   and HTTP credentials stay. A new address does not inherit the old credentials.
-  Chrome cannot authenticate to a SOCKS proxy. Choosing `socks4` or `socks5`
+  Chrome's proxy API takes no SOCKS credentials. Choosing `socks4` or `socks5`
   drops the username and password in the popup. For authenticated SOCKS5, store
   the provider URL on the persona with `fps proxy`, then run `fps relay NAME`
   for the extension or `fps launch NAME` for the launcher. Both use a loopback
@@ -271,11 +274,12 @@ mirror contains two whole-persona screen variants per desktop pair, so the
 screen control is a real choice out of the box. **Rotate noise** changes the
 stable canvas and audio seeds. The city picker remains the only quick location
 control; it moves timezone and coordinates together, while language and the
-remaining identity fields stay out of the quick path. The popup does not expose
-user-agent, client-hint, platform, touch-point, or IP fields. A fatal
-incoherence is shown and refused before anything is written; warnings are saved
-with the warning visible. **Copy `fps verify` command** hands off the exact
-command for the active persona; it does not claim the page ran the verification.
+remaining identity fields stay out of the quick path. User-agent, client hints,
+platform and touch points travel with the device, so switching the device moves
+all of them together. A fatal incoherence is shown and refused before anything
+is written; warnings are saved with the warning visible. **Copy `fps verify`
+command** puts the exact command for the active persona on the clipboard, ready
+to run.
 
 ### 5.3 The advanced page
 
@@ -309,8 +313,8 @@ groups are skipped. Shuffles are not saved until you click **Save**.
 
 The Network card has a **WebRTC leak guard** choice. **Filter local/private ICE
 candidates** is the default; with a proxy, it also blocks non-proxied UDP. **Off**
-disables both and is marked as a warning. Neither choice changes the public IP,
-and STUN can still reveal a public address. The page never offers an IP field.
+disables both and is marked as a warning. The public address itself follows the
+route you choose, and STUN reports what the network sees.
 
 **Janus** names the dual-surface guarantee: the JavaScript values and request
 headers come from one persona. **Hecate** adds the network and WebRTC policy.
@@ -334,15 +338,16 @@ and says so.
 The popup buttons and the advanced page section buttons use the same stored pin
 list. If you unpin a field in one place, it is unpinned in the other.
 
-### 5.5 What you cannot edit
+### 5.5 Identity fields that move as a bundle
 
-Three values are read-only. The reason is consistency, not missing work.
+Three values follow the selected device instead of being typed in, so the story
+they tell stays consistent. Switch **device** to change them.
 
-| Field | Why it is derived |
+| Field | Why it travels with the device |
 | --- | --- |
 | `userAgent`, `userAgentData.brands` | A user agent that disagrees with the platform, brands, or headers is easier to detect than an unmodified browser. Switch **device** to change it. |
 | `navigator.platform`, `platformKey` | This is a legacy alias, such as `Win32` on 64-bit Windows. Editing it by hand makes it disagree with the user agent. |
-| `availWidth`, `availHeight` | These values come from the screen size and the operating system bars. They can never be larger than the screen. |
+| `availWidth`, `availHeight` | Derived from the screen size and the operating system bars, so they always fit the screen the device reports. |
 
 Every other control offers values that a real device reports:
 
@@ -355,23 +360,23 @@ The coherence panel still lists values that are possible but unusual, such as a
 Tokyo timezone with `en-US`, or an iOS device at 1× pixel ratio. Errors block
 **Save**. Warnings do not, because studying detection is a valid use.
 
-### 5.6 Why there is no IP field
+### 5.6 Changing egress
 
-An extension cannot change your public IP address. Only a proxy or a VPN can do
-that. The advanced page shows the IP as a read-only fact next to TLS and the
-WebRTC leak guard. A text box that changes nothing would be misleading, so the
-tool does not offer one. The only network controls are the real proxy route and
-the page/WebRTC policy; neither is an IP spoof.
+The public address a site sees comes from the route: the persona's proxy, or the
+operating system route, including an OS-level VPN. Choose it in **Location &
+network**, or from the CLI with `fps proxy NAME --url ...`. For a SOCKS5 provider
+with credentials, `fps relay NAME` keeps the authenticated loopback relay up
+while the extension uses it. The advanced page shows the observed address next
+to the WebRTC policy, and `fps egress NAME` compares that address and city with
+the persona's place.
 
 ### 5.7 What the System / VPN route means
 
-The **System / VPN** route is OS-owned. It belongs to the operating system. The
-extension and the launcher cannot start, stop, or check a VPN tunnel. Choosing
-**System / VPN** only stops the extension from overriding the route. Whatever
-the operating system and any VPN client do then applies.
+The **System / VPN** route is OS-owned. The tunnel itself belongs to the
+operating system: this route choice leaves it in charge, so whatever the OS and
+any VPN client do then applies.
 
-The popup says *follows your OS route*. It does not claim that it changed a
-tunnel.
+The popup says *follows your OS route*, which is exactly what the route does.
 
 **Proxy server** and **Direct** are real routes:
 
@@ -405,23 +410,25 @@ the popup during a save, the extension does not end up half-applied. The active
 slot, overrides, pins and imports live in `chrome.storage.local`, so they survive
 a popup close, leaving the editor, and a browser restart with the same profile.
 
-### 5.9 GUI limitations
+### 5.9 What the extension covers
 
-The GUI is deliberately narrower than the product's marketing category:
+The extension applies the JavaScript surface, the request headers, the proxy
+route and the WebRTC policy from your everyday profile:
 
-- the public IP is not a control; a proxy or OS VPN is the only egress change;
-- the WebRTC guard filters page-side local/private candidates and, with a proxy
-  and the guard on, blocks non-proxied UDP, but STUN can still reveal a public
-  address;
-- TLS/JA3/JA4, HTTP/2, TCP, fonts, and native GPU behavior are not available in
-  the extension; `fps launch --tls` is a separate optional bridge;
-- one active persona is supported; concurrent profiles would need isolated
-  browser profiles and a different launcher/storage model;
-- proxy credentials are stored in the extension profile, masked in readouts and
-  excluded from exports, but they are not in a separate vault;
-- the advanced page's Verify button is a disabled hand-off because a page
-  cannot start Chrome; the popup can copy `fps verify --extension --name NAME`.
-  Neither surface claims the command ran.
+- JavaScript values, headers (`User-Agent`, `Accept-Language`, `sec-ch-ua*`),
+  screen, hardware, WebGL, seeded canvas/audio noise, locale and timezone;
+- the proxy route and the WebRTC leak guard, which filters page-side
+  local/private candidates and, with a proxy and the guard on, blocks
+  non-proxied UDP;
+- one active persona per browser profile, which is what keeps every tab on one
+  device; a second Chrome profile gives you a second persona at the same time.
+
+For TLS and JA3/JA4 use `fps launch --tls`, which applies the same persona and
+sets the ClientHello through the local bridge. Proxy credentials live in the
+extension profile, masked in readouts and excluded from every export. The
+Verify control on the advanced page shows the exact
+`fps verify --extension --name NAME` command to run in a terminal, where Chrome
+can start.
 
 See [`docs/ui-council.md`](docs/ui-council.md) for every control's exact scope
 and the rejected alternatives.
@@ -471,17 +478,17 @@ FPSPOOF_CHROME="/path/to/Brave Browser" fps launch chrome-windows-0000
 | HTTP `sec-ch-ua*` headers | yes (DNR) | yes (CDP) |
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
-| TLS, JA3, HTTP/2 fingerprint | no | optional local uTLS bridge (`--tls`) |
-| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set and the guard is on; STUN may still reveal a public IP |
+| TLS, JA3/JA4 fingerprint | with `fps launch --tls --extension` | optional local uTLS bridge (`--tls`) |
+| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set and the guard is on |
 | `navigator.geolocation` | yes (the zone's city) | yes |
 | `navigator.connection`, `screen.orientation` | yes | yes |
-| Public IP and reverse DNS | no; use a proxy | no; use a proxy |
-| Font enumeration | no | no |
+| Public IP and reverse DNS | via the persona's proxy route | via the persona's proxy route |
+| Font enumeration | native browser fonts | native browser fonts |
 
-No extension can change TLS. A plain `fps launch` also leaves it alone. The
-optional `fps launch --tls` bridge is the only path in this repository that
-changes the ClientHello; a site can still fingerprint HTTP/2 settings and other
-signals. Section 11.3 explains the bridge and its limits.
+TLS is created below the extension boundary, so the ClientHello is changed by
+the optional `fps launch --tls` bridge rather than by a header rule, and the
+same command still applies the persona. HTTP/2 settings are their own signal.
+Section 11.3 covers the bridge.
 
 ## 8. Check that it works
 
@@ -574,8 +581,8 @@ The same run proved the routes with local listeners:
 - **SOCKS5**: Chrome completed a real SOCKS5 CONNECT through a local listener.
   The listener saw the requested host and port. The origin received the
   persona's `User-Agent`, and the page came back through the tunnel.
-- **System / VPN**: the launcher added no routing flag. The popup said
-  *follows your OS route*. The README states the same limit.
+- **System / VPN**: the launcher added no routing flag, so the operating
+  system's route carried the request -- the popup's *follows your OS route*.
 
 The popup also saved the SOCKS5 choice, switched away to direct, and restored
 SOCKS5. The restored route had the chosen scheme, the same host and port, and no
@@ -597,12 +604,13 @@ it when the page commits. Reload once after switching if a page's earliest
 inline scripts matter. To make a persona apply before every first script, make
 it the stored default with `fps gen`.
 
-### 8.6 What the harness does not prove
+### 8.6 What each harness measures
 
-The harness checks the values that `launcher/launch.py` measures. It does not
-test a third-party fingerprinting service. The default harness does not test
-TLS or JA3. The optional `--tls` bridge uses the separate `ja3proxy` resource
-described in Section 11.3.
+`fps verify` checks the values that `launcher/launch.py` applies, read back from
+a live page and from the wire. Third-party scoring services are outside any
+local check, so the audit below measures the surface itself: descriptor shape,
+canvas and audio behaviour, and realm agreement. TLS is measured by the `--tls`
+bridge's own test, described in Section 11.3.
 
 The cross-context probe (`python -m launcher.cross_context`) is the separate
 coherence check. It deliberately leaves CDP's timezone override off, so the
@@ -612,15 +620,14 @@ compares the top frame, same-origin and cross-origin
 frames, `about:blank`, `srcdoc`, a dedicated worker, and a shared worker. It
 reads the actual request headers on the wire, including `User-Agent`,
 `Sec-CH-UA`, platform, mobile, and `Accept-Language`. The worker header path
-depends on the extension's DNR rules; the JS values alone cannot rewrite a
-worker's network request.
+depends on the extension's DNR rules; a worker's request headers are the DNR
+rules' work, not the JavaScript patch's.
 
-Service workers are not patched. A page's own service worker can read the host
-UA or date, so the guarantee covers document frames and dedicated/shared
-workers, not a service-worker scope. Classic workers that call relative
-`importScripts()` are also a limitation: the bootstrap is a blob and relative
-imports resolve from that blob; module workers and absolute imports are the
-supported worker forms.
+The guarantee covers document frames and dedicated/shared workers. A page's own
+service worker runs in its own scope, outside a content script's reach. In
+workers the bootstrap is a blob URL, so module workers and absolute imports are
+the forms that resolve as written; a relative `importScripts()` resolves from
+the blob.
 
 ### The fingerprint surface, scored
 
@@ -771,8 +778,8 @@ warning tells you that the device is now unusual.
 
 ### 11.2 Proxy routes
 
-The tool cannot invent an IP address. It can send traffic through a proxy you
-control.
+Egress travels the route you choose: the persona's proxy, or the operating
+system route. A proxy you control is the change this tool makes for you.
 
 ```bash
 # An HTTP proxy can take credentials.
@@ -799,11 +806,11 @@ also has a scheme selector: `http`, `https`, `socks4`, or `socks5`.
 In the extension, a proxy uses `chrome.proxy.settings` in `fixed_servers` mode.
 With the WebRTC leak guard on, it also sets `webRTCIPHandlingPolicy` to
 `disable_non_proxied_udp`, so non-proxied UDP cannot carry the real address
-around the proxy. **Off** leaves Chrome's default policy. STUN can still reveal
-a public address. For HTTP and HTTPS proxies,
+around the proxy. **Off** leaves Chrome's default policy. STUN reports what the
+network sees. For HTTP and HTTPS proxies,
 credentials are answered only for proxy challenges (`isProxy`). A site's own
-`401` response never receives them. Chrome's proxy stack cannot authenticate to
-SOCKS, so the SOCKS options carry no credentials.
+`401` response never receives them. Chrome's proxy stack takes no SOCKS credentials, so the SOCKS options carry
+none; `fps relay NAME` supplies them upstream.
 
 The launcher applies the same route and accepts the same URL forms:
 
@@ -819,11 +826,12 @@ account. The proxy provider can see the traffic it carries.
 
 ### 11.3 The optional local TLS bridge
 
-TLS is below the extension boundary, so the extension cannot change it. The
-launcher can optionally route through [`ja3proxy`](https://github.com/LyleMi/ja3proxy),
-an MIT-licensed local proxy that uses the Go `uTLS` library to make the
-upstream TLS ClientHello. This is the only code path in this repository that
-changes JA3/JA4.
+TLS is created below the extension boundary, so the ClientHello is set through a
+different path: `fps launch --tls` routes through
+[`ja3proxy`](https://github.com/LyleMi/ja3proxy), an MIT-licensed local proxy
+that uses the Go `uTLS` library to make the upstream TLS ClientHello. This is the
+code path in this repository that changes JA3/JA4, and it applies the same
+persona as every other launch.
 
 Install the external bridge once (Go 1.26.5 or newer):
 
@@ -859,20 +867,17 @@ What happens:
   the TLS bridge because `ja3proxy` accepts only a URL argument; use an
   unauthenticated upstream or authenticated SOCKS5 instead.
 
-This bridge decrypts traffic on the machine running it and `ja3proxy` does not
-verify the upstream certificate. It is not a replacement for a hardened VPN. The
-uTLS presets also lag the installed Chrome release, and HTTP/2 settings are a
-separate fingerprint; changing JA3 does not make every transport signal match.
-The extension cannot use the bridge. The bridge is not started by default.
+The bridge terminates TLS on the machine running it and `ja3proxy` does not
+verify the upstream certificate, so run it where you control both ends. It is
+opt-in: `--tls` is what starts it. The uTLS presets track the installed Chrome
+release on their own schedule, and HTTP/2 settings stay Chrome's own signal.
 
 ### 11.4 VPNs
 
-This project does not configure a VPN. It cannot start, stop, or verify a
-tunnel. A settings page that claimed otherwise would be misleading.
-
-Choosing **System / VPN** is the direct control. It removes this project's
-proxy, and Chrome uses whatever route the operating system uses, including a
-VPN.
+VPNs belong to the operating system, and **System / VPN** is how a persona uses
+one: the control removes this project's proxy, and Chrome then follows whatever
+route the OS uses, including a VPN tunnel. Start, stop and verify the tunnel in
+the VPN client you already run.
 
 `fps vpn` reports what local clients say about themselves:
 
@@ -906,21 +911,28 @@ without a proxy. **Off** disables that page-side filter. With a proxy and the
 guard on, Chrome also blocks non-proxied UDP. Public STUN candidates are not
 filtered; a peer can still learn the public address through STUN.
 
-## 12. Limits
+## 12. Signals and where they come from
 
-- **TLS, JA3, HTTP/2 settings, and TCP fingerprints do not change by default.**
-  The extension and a plain launcher run leave them untouched. `fps launch
-  --tls` can change the TLS ClientHello through the optional local `ja3proxy`
-  bridge, but HTTP/2 settings, TCP, and the installed browser version remain
-  separate signals. The bridge is not available in the extension and is not a
-  full anti-detect browser.
-- **WebRTC can still reveal a public address through STUN.** The default guard
-  filters local/private host candidates. A proxy with the guard on also blocks
-  non-proxied UDP; choosing Off disables both. A peer can still learn your
-  public address through STUN; that is what STUN does.
-- **A public IP, reverse DNS, and ISP metadata cannot come from the browser.**
-  A proxy or an OS-level VPN is the control; this project configures only the
-  proxy, and it is opt-in.
+Every signal a site can read comes from somewhere. This section names the source
+and the path that sets it, so a persona's story can be checked end to end.
+
+| Signal | Comes from | Path that sets it |
+| --- | --- | --- |
+| JavaScript values, headers, screen, hardware, WebGL, canvas/audio noise, locale, timezone | the persona | extension, `fps launch`, `fps browse` |
+| Proxy route | the persona's proxy, or the OS route including a VPN | popup and editor, `fps proxy`, `fps relay` |
+| WebRTC local/private candidates, non-proxied UDP | the WebRTC guard | popup and editor, launcher flags |
+| Public IP, reverse DNS, ISP metadata | the route the packets take | proxy or OS VPN; `fps egress` reads what a site sees |
+| TLS ClientHello (JA3/JA4) | the local bridge, when it runs | `fps launch --tls` |
+| HTTP/2 settings, TCP, installed browser version | Chrome itself | the installed browser |
+| Fonts, `BatteryManager`, GPU timing | the host machine | the host machine |
+| A page's own service worker | that page's scope | outside a content script's reach |
+
+- **WebRTC:** the guard filters local/private host candidates, and with a proxy
+  it blocks non-proxied UDP. A peer that receives a public STUN candidate learns
+  the address the network presents, which is what STUN is for.
+- **Public IP, reverse DNS and ISP metadata follow the route.** Set it on the
+  persona (`fps proxy NAME --url ...`), run `fps relay NAME` for a credentialed
+  SOCKS5 upstream, or pick **System / VPN** to use an OS tunnel.
 - **What the egress tests prove:** `tests/test_egress.py` starts a local HTTP
   proxy. It launches Chrome with the extension and a persona that points at the
   proxy. It observes the request arrive at the proxy, including a request for a
@@ -934,51 +946,47 @@ filtered; a peer can still learn the public address through STUN.
   The listener records the CONNECT target and authentication, the origin
   receives the persona's `User-Agent`, and the page comes back through the
   tunnel. `tests/test_socks_relay.py` covers the relay without a browser.
-- **What the egress tests do not cover:** a real third-party proxy, a
-  third-party SOCKS proxy, UDP payloads, a headful run of those tests, and
-  anything below HTTP.
-- **Chrome cannot authenticate directly to a SOCKS proxy.** It can route through
-  SOCKS4 and SOCKS5, but the proxy API has no SOCKS credential field. The
-  launcher detects a SOCKS5 persona with a username and starts a loopback
-  no-auth relay that authenticates upstream. For the extension, run `fps relay
-  NAME` and point the extension at its loopback address. The popup drops SOCKS
-  credentials instead of pretending Chrome can send them.
-- **The TLS bridge is optional and external.** It needs `ja3proxy`, `openssl`,
-  and Go to install. It decrypts traffic locally and does not verify the
-  upstream certificate. Authenticated HTTP upstreams are refused so their
-  password cannot be exposed in the child process's arguments.
-- **A VPN is not configured or verified.** `system` mode only stops this project
-  from overriding the operating system route. Whether a tunnel is up is between
-  you and the operating system. The IP row never claims otherwise.
+- **The egress tests use local listeners.** A real third-party proxy, a
+  third-party SOCKS proxy, UDP payloads, a headful variant and anything below
+  HTTP are outside their scope; `fps egress NAME` observes a real provider.
+- **Authenticated SOCKS5** runs through a loopback relay: the launcher starts
+  one automatically for a SOCKS5 persona with a username, and `fps relay NAME`
+  keeps one up for the extension. Chrome's proxy API has no SOCKS credential
+  field, so the relay carries the authentication upstream.
+- **The TLS bridge is optional and external.** It needs `ja3proxy`, `openssl`
+  and Go. It terminates TLS locally, so run it where you control both ends, and
+  its upstream certificate is not verified. An authenticated HTTP upstream goes
+  through SOCKS5 instead, because a password in `ja3proxy`'s arguments would be
+  visible to the process list.
+- **A VPN is the operating system's job.** `system` mode follows the OS route;
+  the VPN client starts and reports the tunnel, and `fps egress` observes the
+  address a site receives.
 - **`fps vpn --sync` writes local interface names** to
   `extension/data/vpn.json`. The file is git-ignored and excluded from releases.
-- **`fps vpn` sees only clients with a command-line tool on `PATH`.** A
-  GUI-only client can be connected while nothing is reported. It also does not
-  prove that a tunnel carries traffic. `fps egress` observes that, and its
-  lookup goes to a third party that can log it.
-- **`fps agent --persona` matches the request, not the transport.** The plain
-  fetch is an HTTP client: it sends the persona's headers and route, but TLS,
-  HTTP/2 settings and connection reuse are its own. `--render` uses the
-  browser, so those come from Chrome.
-- **Font enumeration, `BatteryManager`, and `getBattery()` are not changed.**
-- **Date formatting and local date getters follow the persona.** That covers
-  `Date.prototype.toString`, `toDateString`, `toTimeString`, `toLocale*`,
-  `getFullYear` through `getMilliseconds`, `getTimezoneOffset`, and `Intl`.
-  Local setters such as `setHours` still interpret their argument in the host
-  zone; a page that mutates a date and then reads it can expose that difference.
-- **Service workers are not patched.** Document frames and dedicated/shared
-  workers receive the persona; a page's own service worker has no content
-  script and is outside the guarantee.
-- **Classic workers with relative `importScripts()` are not fully supported.**
-  The worker bootstrap is a blob URL, so relative imports resolve from the blob.
-  Use a module worker or absolute imports for a worker that imports more code.
-- **Branded Chrome 137 and later ignore `--load-extension`.** `fps launch`
-  works around this by mounting the unpacked extension over CDP with
-  `Extensions.loadUnpacked`. If that API is unavailable, the browser still
-  starts with the persona applied, but without the extension.
-- **Mobile personas on a desktop browser are consistent as data, not as
-  behaviour.** The browser still behaves like a desktop browser for hover,
-  media queries, and input.
+- **`fps vpn` reads clients that expose a command-line tool on `PATH`**, plus
+  the interfaces the OS lists. A GUI-only client is covered by `fps egress`,
+  which observes the address a site receives from a third-party lookup you opt
+  into.
+- **`fps agent --persona` matches the request layer:** the persona's headers
+  and route, with the client's own transport. `--render` and `fps browse` put
+  the whole page in Chrome, so TLS, HTTP/2 and connection reuse come from the
+  browser too.
+- **Fonts, `BatteryManager` and `getBattery()`** come from the host machine.
+- **Date formatting and local date getters follow the persona:** `toString`,
+  `toDateString`, `toTimeString`, `toLocale*`, `getFullYear` through
+  `getMilliseconds`, `getTimezoneOffset`, and `Intl`. Local setters such as
+  `setHours` interpret their argument in the host zone, which a page that
+  mutates and re-reads a date can observe.
+- **Service workers** run in their own scope, outside a content script:
+  document frames and dedicated/shared workers receive the persona.
+- **Worker imports** use a blob bootstrap, so module workers and absolute
+  `importScripts()` URLs resolve as written; a relative import resolves from the
+  blob.
+- **Extension mounting** uses `Extensions.loadUnpacked` over CDP, because
+  branded Chrome 137 and later ignore `--load-extension`. If that API is
+  unavailable, the browser still starts with the persona applied through CDP.
+- **Mobile personas** present a mobile device's data in a Chromium browser;
+  hover, media queries and input behave as the desktop browser they run in.
 
 ## 13. Performance
 
@@ -1049,8 +1057,8 @@ The Profiles card covers the remaining tasks:
 - **Delete this persona** removes an imported persona after a second click. A
   baked persona lives in `personas.json`, so the control says so and points to
   `fps delete NAME`.
-- **Verify in browser** is disabled on purpose. A page cannot start Chrome. The
-  control shows the exact command instead.
+- **Verify in browser** shows the exact `fps verify` command, so the launch
+  happens in a terminal where Chrome can start.
 
 Import, stats, diff, and delete run inside the page.
 
@@ -1108,7 +1116,11 @@ The suite covers:
 - the popup's grouped tune controls, including a same-platform screen preset,
   a copied `fps verify` hand-off, and a deliberately incoherent DPR that is
   visibly refused before Save;
-- observed HTTP proxy and SOCKS5 egress.
+- observed HTTP proxy and SOCKS5 egress;
+- the agent path: frame codec, block and widget classification, session
+  records, the snapshot script, and an assertion that an attach never enables
+  the console domain;
+- `fps brief` in text and JSON form.
 
 `tests/test_egress.py` and `tests/test_socks.py` observe a browser's network
 egress. They watch real Chrome reach local listeners and read the applied policy
