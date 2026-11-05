@@ -458,9 +458,21 @@ t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
 return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 }
+function hasContent(data) {
+// Uniform pixels carry no fingerprint to protect. Detectors require a cleared
+// canvas to come back transparent and a solid draw to keep the engine's own
+// values (CreepJS: "canvas masking detected"), so only perturb real content.
+var first = -1;
+for (var i = 0; i < data.length; i += 4) {
+var pixel = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+if (first < 0) { first = pixel; } else if (pixel !== first) { return true; }
+}
+return false;
+}
 function noiseImageData(image) {
 if (!image || !image.data) return image;
 var data = image.data;
+if (!hasContent(data)) return image;
 var random = mulberry32((canvasSeed ^ data.length) >>> 0);
 for (var i = 0; i < data.length; i += 4) {
 if (random() < 0.35) {
@@ -838,6 +850,18 @@ return function getImageData() {
 var image = original.apply(this, arguments);
 try {
 var data = image.data;
+// Uniform pixels carry no fingerprint to protect, and detectors require a
+// cleared canvas to come back transparent and a solid draw to keep the
+// engine's own values (CreepJS: "canvas masking detected"). The test is
+// inlined here: this wrapper runs in the page, the worker body is serialised
+// separately, and a helper that is out of scope would throw into the catch
+// below and silently disable the noise for every page canvas.
+var uniform = true;
+var base = (data[0] << 16) | (data[1] << 8) | data[2];
+for (var u = 4; u < data.length; u += 4) {
+if (((data[u] << 16) | (data[u + 1] << 8) | data[u + 2]) !== base) { uniform = false; break; }
+}
+if (uniform) return image;
 var random = mulberry32((canvasSeed ^ data.length) >>> 0);
 for (var i = 0; i < data.length; i += 4) {
 if (random() < 0.35) {

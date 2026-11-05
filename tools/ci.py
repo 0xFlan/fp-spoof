@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+from launcher.launch import chrome_path  # noqa: E402
 EXTENSION = ROOT / "extension"
 
 
@@ -42,6 +44,13 @@ def main() -> int:
     for path in sorted((EXTENSION / "src").glob("*.js")):
         run("node --check %s" % path.name, ["node", "--check", str(path)])
     run("capability audit", [sys.executable, "tools/capability_audit.py"])
+    # The fingerprint-surface probe needs a real browser. On a machine without
+    # one the step is skipped out loud rather than reported as passing.
+    if chrome_path() is None:
+        print("== stealth probe ==\nskipped: no Chromium-family browser installed", flush=True)
+    else:
+        run("stealth probe", [sys.executable, "tools/stealth_probe.py",
+                              "--save", "artifacts/stealth"])
     run("release build", [sys.executable, "tools/build_release.py"])
     report = (ROOT / "dist" / "release.json").read_text(encoding="utf-8")
     print(report)

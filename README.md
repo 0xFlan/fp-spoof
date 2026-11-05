@@ -622,6 +622,38 @@ workers, not a service-worker scope. Classic workers that call relative
 imports resolve from that blob; module workers and absolute imports are the
 supported worker forms.
 
+### The fingerprint surface, scored
+
+`fps verify` answers "does the persona reach the page".
+`python tools/stealth_probe.py` answers the harder question: does the patch leave
+a trace a detector can read?
+
+It measures every fact twice in the same browser, once with the persona and once
+without, and scores four groups:
+
+- **shape** -- own keys, accessor placement, function name, arity and
+  constructibility for every patched member;
+- **canvas** -- a repeated read must agree, a cleared canvas must stay
+  transparent, a 2x2 solid draw must keep the engine's own pixels, and a content
+  draw must actually carry the persona's canvas seed;
+- **audio** -- the same graph rendered twice must sum identically, and silence
+  must render exact zeros;
+- **realm** -- a same-origin iframe and a worker must report the page's
+  `userAgent`, `platform`, `languages`, `hardwareConcurrency`, `deviceMemory`,
+  `webdriver` and client hints.
+
+A trap the stock browser also fails is reported but not blamed on the patch, so
+the audit never claims a regression the browser itself causes. Each run is saved
+to `artifacts/stealth/`, and `--diff` compares it with the previous one:
+
+```bash
+python tools/stealth_probe.py --save artifacts/stealth --diff
+python tools/stealth_probe.py --name chrome-windows-0000 --json
+```
+
+`tools/ci.py` runs the probe before the release build when a Chromium-family
+browser is installed, and says so out loud when there is none.
+
 ## 9. Commands
 
 | Command | What it does |

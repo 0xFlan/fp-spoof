@@ -17,6 +17,27 @@
   the persona, so a regression shows up as a shape difference rather than a
   guess.
 
+- The fingerprint-surface audit is scored and diffable, and covers the traps
+  that descriptor shape does not. `tools/stealth_probe.py` measures descriptor
+  facts, canvas behaviour, audio behaviour and realm agreement twice in the same
+  browser -- persona on and off -- and scores each group, so "does the spoof
+  leak" has a number and a named row. Each run is saved under
+  `artifacts/stealth/`; `--diff` names the rows that broke or were fixed since
+  the previous one, and `tools/ci.py` runs the probe before the release build
+  (saying so out loud on a machine with no browser). Canvas noise now skips a
+  uniform image: detectors require a cleared canvas to come back transparent and
+  a solid 2x2 draw to keep the engine's own pixels, so perturbing those was
+  itself the tell (`canvas masking detected`). A content draw is still noised,
+  and the audit fails when it is not -- which is how a uniform-image helper that
+  sat outside the page wrapper's scope, and silently disabled the noise through
+  its `catch`, was caught.
+
+- A same-origin iframe and a worker now report the page's persona. The audit
+  compares `userAgent`, `platform`, `languages`, `hardwareConcurrency`,
+  `deviceMemory`, `webdriver` and the client hints in both realms against the
+  page, because CreepJS's worker module and fp-scanner's iframe flags read
+  exactly those.
+
 - `fps agent --persona NAME` sends a stored persona's user agent, client hints,
   language list and proxy route, so an automated client and the browser it
   stands in for tell one story. `--render` loads the page in a real browser with
