@@ -8,10 +8,12 @@ no client for it.  This module is the client: handshake, masked frames,
 ping/pong, and the CDP request/reply loop on top -- nothing in between us and
 the protocol.
 
-``Runtime.enable`` is never called.  Enabling the console domain is what lets a
-page detect a driver through stack serialisation, and ``Runtime.evaluate``
-works without it, so the agent path sends fewer commands than a stock
-Playwright attach does.
+``Runtime.enable`` is never called.  The console-preview side effect that once
+made it a giveaway was removed in V8 in May 2025, so it is no longer the tell
+it was -- but a page can still watch the command arrive, and
+``Runtime.evaluate`` works without it.  What a page can still observe is
+per-command (an injected ``//# sourceURL``, a ``Runtime.addBinding`` global,
+document interception), not per-transport.
 """
 
 from __future__ import annotations

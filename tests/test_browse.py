@@ -157,6 +157,6 @@ def test_snapshot_script_reports_the_signals_a_block_check_needs():
 
 
 def test_the_agent_path_never_enables_the_console():
-    """`Runtime.enable` is the CDP tell; evaluate works without it."""
+    """One command fewer for a page to see; evaluate works without the console."""
     source = open("launcher/browse.py").read() + open("launcher/ws.py").read()
     assert '"Runtime.enable"' not in source

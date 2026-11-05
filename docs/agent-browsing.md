@@ -140,11 +140,30 @@ fps browse close [--purge]
 | --- | --- |
 | Process model | Chrome is started detached and outlives the command that started it. Each verb attaches over Chrome's loopback DevTools port, acts, and exits. There is no daemon of ours and nothing to keep compatible. |
 | Persona | Applied before the first navigation and re-applied on every attach, by the same call list the launcher uses. CDP emulation belongs to the session that sent it, so a command that skipped this would read the browser's real user agent -- which is exactly how the bug was found. The profile lives under `$FPSPOOF_HOME/sessions/<name>/profile`, so a login survives `close` and the next `open`. |
-| Protocol hygiene | `Runtime.enable` is never sent. Enabling the console domain is what lets a page detect a driver through stack serialisation, and `Runtime.evaluate` works without it. |
+| Protocol hygiene | `Runtime.enable` is never sent. The console-preview side effect that once made it a giveaway was removed in V8 in May 2025 (Chrome 137), so it is no longer the tell it was -- but a page can still watch the command arrive, and `Runtime.evaluate` works without it. What remains observable is per-command, not per-transport. |
 | Window | Visible by default. `--headless` exists for automation but is a documented signal, so it is not the default here. |
 | Input | `click` moves the pointer in steps before pressing, and `type` sends one key event per character, so the events come through the browser's input pipeline rather than as synthetic page events. |
 | Blocks | `snapshot`, `go` and `read` report `blocked` with the vendor that served it (Cloudflare, DataDome, Akamai, PerimeterX, Imperva, hCaptcha, reCAPTCHA) and what the honest next move is. A CAPTCHA widget on a page that otherwise has content is reported as a widget, not as a wall. |
-| Attaching elsewhere | `open` prints the browser-level `cdp` URL, for a framework that insists on driving the browser itself. A stock Playwright/Puppeteer attach adds its own signals (`Runtime.enable`, injected scripts, launch flags); the `browse` verbs are the path that does not. |
+| Attaching elsewhere | `open` prints the browser-level `cdp` URL, for a framework that insists on driving the browser itself. The signal is in which CDP commands get sent, not in which transport carries them: a stock Playwright/Puppeteer attach enables the console, injects scripts named with a `//# sourceURL`, and relies on launch flags a person's Chrome never had. The `browse` verbs send navigation, input and emulation only. |
+
+### Why the window is visible and the profile is kept
+
+Two choices here come from measurement rather than convention. A 2026 study of
+agent traffic found two agents with nearly identical interaction traces scoring
+0.1--0.3 against a pass on reCAPTCHA v3, and traced the gap to the environment:
+the passing one ran in a real profile with cookies, history and extensions, the
+failing one in a clean, instrumented browser
+(<https://arxiv.org/html/2607.18659v1>). That is why a session keeps
+`sessions/<name>/profile` across `close`, and why the window is visible by
+default: `--headless` is a documented signal, and `close --purge` discards the
+one asset that most reliably separates a browser from a driver.
+
+The same studies are why the persona is never "hardened" by randomising more.
+Evasive traffic that gets through is frequently internally inconsistent -- an
+iPhone user agent without touch support, screen sizes no device ships -- and
+when the same authors added coherence rules, evasion fell by roughly half at a
+97% true-negative rate (<https://dl.acm.org/doi/pdf/10.1145/3730567.3732919>).
+Coherence is the product; more noise is not.
 
 ### What it refuses to pretend
 

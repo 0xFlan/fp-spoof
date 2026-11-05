@@ -33,9 +33,9 @@
   running; `snapshot`, `click`, `type`, `key`, `scroll`, `read`, `eval`, `shot`,
   `wait` and `close` each attach to it, do one thing and exit. The only process
   that stays alive is Chrome itself -- no daemon, nothing bound beyond loopback,
-  no account -- and the attach never calls `Runtime.enable`, the console-domain
-  command that lets a page detect a driver. A challenge comes back named with
-  the vendor that served it and the honest next move; `wait --until free` waits
+  no account -- and the attach never calls `Runtime.enable`, one command fewer
+  for a page to see. A challenge comes back named with the vendor that served it
+  and the honest next move; `wait --until free` waits
   for a person to clear it in the visible window, because no vendor documents
   what a solver would have to satisfy.
 
