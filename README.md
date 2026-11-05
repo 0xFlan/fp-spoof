@@ -1009,7 +1009,7 @@ Current output:
 
 - **30 persona and workflow areas** mapped;
 - **0 missing control IDs**;
-- **87 wired controls** in the advanced page.
+- **88 wired controls** in the advanced page.
 
 The Profiles card covers the remaining tasks:
 
