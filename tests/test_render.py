@@ -219,7 +219,8 @@ def test_editor_secondary_groups_start_collapsed_and_jump_opens_them(browser):
             {"label": "Locale & location", "open": True},
             {"label": "Device details", "open": False},
             {"label": "Randomize & pins", "open": False},
-            {"label": "Profiles & applied", "open": False}
+            {"label": "Profiles & applied", "open": False},
+            {"label": "Audit & AI", "open": False}
         ], states
 
         page.eval("""(() => {

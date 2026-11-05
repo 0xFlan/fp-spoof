@@ -50,11 +50,13 @@ FIELDS = {
     "profile import": ["import-pick", "import-file", "import-text", "import-apply"],
     "delete / stats / diff": ["delete", "stats-run", "stats-out", "diff-run", "diff-out"],
     "browser verify hand-off": ["verify-run", "verify-note"],
+    "surface audit score": ["audit-score", "audit-rows", "audit-copy"],
+    "AI hand-off": ["ai-brief", "ai-skill", "ai-copy", "ai-skill-copy"],
 }
 
 CLI_COMMANDS = ["gen", "list", "show", "validate", "delete", "export", "stats",
                 "launch", "verify", "roll", "geo", "proxy", "vpn", "egress",
-                "diff", "extension", "agent"]
+                "diff", "extension", "agent", "brief"]
 CLI_IN_UI = {
     "gen": "devices rail (generated profiles) + Reset/reroll",
     "list": "devices rail",
@@ -73,6 +75,7 @@ CLI_IN_UI = {
     "diff": "#diff-run comparing two stored personas in #diff-out",
     "extension": "extension path printed by fps extension",
     "agent": "no GUI control by design: fps agent fetches URLs for scripts, not a browser control",
+    "brief": "#ai-copy copies `fps brief`; #ai-skill-copy copies the skill path; the skill itself is skill/facet/SKILL.md",
 }
 
 missing = []

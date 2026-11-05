@@ -788,6 +788,49 @@ renderPins();
 pick(state.active || mirror.default || Object.keys(mirror.personas)[0] || null, true);
 el('workspace-status').textContent = 'Imported workspace (' + el('workspace-mode').value + ').';
 });
+function wireCopy(buttonId, resolve) {
+const button = el(buttonId);
+if (!button) return;
+button.addEventListener('click', async () => {
+const label = button.textContent;
+let target = '';
+try { target = String(resolve() || ''); } catch (error) { target = ''; }
+if (!target) {
+button.textContent = 'Nothing to copy';
+} else {
+try {
+await navigator.clipboard.writeText(target);
+button.textContent = 'Copied';
+} catch (error) {
+button.textContent = 'Select and copy';
+}
+}
+setTimeout(() => { button.textContent = label; }, 1600);
+});
+}
+wireCopy('audit-copy', () => el('audit-command') && el('audit-command').textContent);
+wireCopy('ai-copy', () => el('ai-brief') && el('ai-brief').textContent);
+wireCopy('ai-skill-copy', () => el('ai-skill') && el('ai-skill').textContent);
+async function loadAudit() {
+const badge = el('audit-score');
+if (!badge) return;
+try {
+const response = await fetch('../data/audit.json');
+if (!response.ok) return;
+const data = await response.json();
+const total = Number(data.total) || 0;
+const failed = Number(data.failed) || 0;
+badge.textContent = String(data.score) + '% ' + (total - failed) + '/' + total;
+const rows = el('audit-rows');
+if (!rows) return;
+const failures = Array.isArray(data.failures) ? data.failures : [];
+rows.textContent = failures.length
+? 'failing: ' + failures.map((row) => row.id + ' (' + row.actual + ')').join(', ')
+: 'no failed checks — ' + (data.persona || 'persona') + ' — ' + (data.when || '');
+} catch (error) {
+}
+}
+loadAudit();
 async function boot() {
 const response = await fetch(chrome.runtime.getURL('personas.json'));
 mirror = await response.json();

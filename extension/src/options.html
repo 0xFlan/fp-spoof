@@ -298,6 +298,36 @@ far from it are flagged below rather than saved quietly.
 </div>
 </details>
 
+<details class="group">
+<summary>Audit &amp; AI</summary>
+<div class="group-body">
+<section class="card" id="audit">
+<h2>Surface audit <span id="audit-score" class="tag derived-tag">not run</span></h2>
+<p class="note">Scores the same browser twice, persona off and on, and names every check that leaks: descriptor shape, canvas, audio and realm agreement.</p>
+<p id="audit-rows" class="note" role="status">Run the command below to publish a score here.</p>
+<pre id="audit-command" class="output">python tools/stealth_probe.py --save artifacts/stealth && python tools/sync_audit.py</pre>
+<div class="inline">
+<button id="audit-copy" type="button" class="secondary">Copy audit command</button>
+</div>
+<em class="hint">The audit needs the launcher and a browser, which a page cannot start. The score above is read from <code>extension/data/audit.json</code>.</em>
+</section>
+<section class="card" id="ai">
+<h2>Work with an AI</h2>
+<p class="note">A skill tells an agent how to work here; <code>fps brief</code> tells it where the work stands — the bar, the done gates and the last audit with its failing rows. No server, no account, nothing kept running.</p>
+<dl class="readouts">
+<dt>state</dt><dd><code id="ai-brief">fps brief --json</code></dd>
+<dt>skill</dt><dd><code id="ai-skill">skill/facet/SKILL.md</code></dd>
+<dt>plan</dt><dd><code>docs/MISSION.md</code></dd>
+</dl>
+<div class="inline wrap">
+<button id="ai-copy" type="button" class="secondary">Copy brief command</button>
+<button id="ai-skill-copy" type="button" class="secondary">Copy skill path</button>
+</div>
+<em class="hint">Copy the skill folder into your agent's skills directory, then start with the brief: every step is one shell command, so any result can be reproduced by hand.</em>
+</section>
+</div>
+</details>
+
 <section class="card" id="network">
 <h2>Network</h2>
 <p class="note">

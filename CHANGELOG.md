@@ -17,6 +17,17 @@
   the persona, so a regression shows up as a shape difference rather than a
   guess.
 
+- An agent works here through a skill and one stateless command, not a server.
+  `fps brief` prints the mission, the done gates, the last saved audit score with
+  its failing rows, and the commands that observe; `fps brief --json` returns the
+  same for a script. `skill/facet/SKILL.md` tells an agent to take a failing row
+  as the specification, change one thing, and re-run the scored audit, with the
+  rules that keep it honest. Nothing runs between calls and there is no protocol
+  to keep compatible. The advanced page gains a **Work with an AI** card and a
+  **Surface audit** card showing the last saved score, and
+  `python tools/sync_audit.py` publishes that result to the one file a page can
+  read.
+
 - The fingerprint-surface audit is scored and diffable, and covers the traps
   that descriptor shape does not. `tools/stealth_probe.py` measures descriptor
   facts, canvas behaviour, audio behaviour and realm agreement twice in the same

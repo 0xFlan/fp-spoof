@@ -17,3 +17,5 @@ dist/
 
 # Local VPN inventory from `fps vpn --sync`; contains machine-specific interfaces.
 extension/data/vpn.json
+# Last scored audit published by `python tools/sync_audit.py`.
+extension/data/audit.json

@@ -201,7 +201,10 @@ def test_extension_runtime_reads_only_packaged_resources():
         assert "EventSource" not in source, relative
         assert "createServer" not in source, relative
         for call in re.findall(r"fetch\(([^)]*)\)", source):
-            assert "chrome.runtime.getURL" in call or "../data/vpn.json" in call, \
+            # The local mirrors are optional: a missing file leaves the card in
+            # its "not run" state instead of reading a non-packaged resource.
+            assert ("chrome.runtime.getURL" in call or "../data/vpn.json" in call
+                    or "../data/audit.json" in call), \
                 "%s fetches a non-packaged resource: %s" % (relative, call)
 
 

@@ -532,6 +532,17 @@ def cmd_launch(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_brief(args: argparse.Namespace) -> int:
+    """Print the mission, the done gates and the current audit state."""
+    from api.brief import brief_payload, brief_text
+
+    if getattr(args, "json", False):
+        print(json.dumps(brief_payload(), indent=2))
+    else:
+        print(brief_text())
+    return 0
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     from launcher.launch import LaunchError, chrome_path, verify_persona
 
@@ -1245,6 +1256,11 @@ def build_parser() -> argparse.ArgumentParser:
                            help="override the persona's route: scheme://[user:pass@]host:port")
     agent_cmd.add_argument("--json", action="store_true")
     agent_cmd.set_defaults(handler=cmd_agent)
+
+    brief_cmd = sub.add_parser("brief",
+                              help="print the mission, done gates and current audit state")
+    brief_cmd.add_argument("--json", action="store_true")
+    brief_cmd.set_defaults(handler=cmd_brief)
 
     diff_cmd = sub.add_parser("diff", help="show which fields differ between two personas")
     diff_cmd.add_argument("left")

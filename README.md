@@ -656,6 +656,23 @@ python tools/stealth_probe.py --name chrome-windows-0000 --json
 `tools/ci.py` runs the probe before the release build when a Chromium-family
 browser is installed, and says so out loud when there is none.
 
+### Work with an AI
+
+There is no server to run. A skill tells an agent how to work here, and one
+command tells it where the work stands:
+
+```bash
+fps brief          # mission, done gates, last audit score and its failing rows
+fps brief --json   # the same, for a script
+```
+
+The skill is [`skill/facet/SKILL.md`](skill/facet/SKILL.md): copy that folder into
+your agent's skills directory. It tells the agent to read the brief, take a
+failing audit row as the specification, change one thing, and re-run
+`python tools/stealth_probe.py --diff`. Every step is a shell command, so a
+result can be reproduced by hand and nothing stays running between calls. The
+standing plan and done criteria are in [`docs/MISSION.md`](docs/MISSION.md).
+
 ## 9. Commands
 
 | Command | What it does |
@@ -674,6 +691,7 @@ browser is installed, and says so out loud when there is none.
 | `fps launch [NAME]` | Start a browser with the persona applied. Add `--tls` for the local uTLS bridge. |
 | `fps relay NAME` | Run a no-auth loopback SOCKS5 relay for an authenticated persona. |
 | `fps verify` | Run the live browser checks. |
+| `fps brief` | Print the mission, done gates and current audit state. |
 | `fps geo [ZONE]` | Show the city and coordinates for a timezone. |
 | `fps geo --lat L --lon N` | Find the nearest catalog city. |
 | `fps proxy NAME --url URL` | Attach a proxy, for example `http://user:pass@host:8080` or `socks5://user:pass@host:1080`. |
@@ -989,9 +1007,9 @@ a control ID disappears.
 
 Current output:
 
-- **28 persona and workflow areas** mapped;
+- **30 persona and workflow areas** mapped;
 - **0 missing control IDs**;
-- **83 wired controls** in the advanced page.
+- **87 wired controls** in the advanced page.
 
 The Profiles card covers the remaining tasks:
 
