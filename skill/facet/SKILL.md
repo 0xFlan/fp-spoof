@@ -54,9 +54,33 @@ not attributable to the patch.
 | `python tools/stealth_probe.py --diff` | Chrome | the scored surface audit (shape, canvas, audio, realm) |
 | `fps gen --browser chrome --platform windows` | nothing | a new coherent persona |
 | `fps agent --persona NAME --render --json URL` | Chrome | a page fetched as that persona, with `blocked` reported |
+| `fps browse open --persona NAME --url URL` | Chrome | a persona browser that stays up for a sequence of steps |
+| `fps browse snapshot` | a session | the text, interactive refs and any vendor block |
+| `fps browse click e4` / `type e2 "text"` | a session | one trusted input action, then the current url |
 
 `fps verify` and the audit are the only slow steps (browser starts). `validate`
 and `brief` are instant, so use them while editing.
+
+## Browsing as the persona
+
+When the task is *doing something on a site* rather than changing this repo, use
+the browsing session. It is the same browser a person would use, with the
+persona applied before the first navigation.
+
+```bash
+fps browse open --persona NAME --url URL   # headful: headless is itself a signal
+fps browse snapshot                        # text, refs (e4), and any block
+fps browse click e4
+fps browse type e2 "text" --submit
+fps browse shot page.png
+fps browse close
+```
+
+A block is reported, never argued with. If the page names a vendor, clear the
+challenge in the visible window and run `fps browse wait --until free`; if it
+names a refusal or a rate limit, the answer is the site's API or an account, not
+a new user agent. Do not retry a wall with a different persona -- that is the
+failure mode this project exists to avoid.
 
 ## Rules
 

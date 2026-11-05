@@ -1,0 +1,916 @@
+"""A persona browser an agent drives, one command at a time.
+
+``fps agent`` fetches a page. Real work on a site is a sequence -- read what is
+on screen, decide, click, type, read again -- so this module keeps a real
+browser running between commands and lets every later command attach to it.
+Chrome is the only process that stays alive: there is no daemon of ours, no
+protocol version to keep compatible, and no account anywhere.  The browser
+listens on a loopback DevTools port that dies with it.
+
+The persona is applied before the first navigation, exactly as the launcher
+does it, and the same ``patch.js`` is the code that runs -- a browsing session
+and a human's browser are the same browser with the same identity.
+
+What this is not: a way to beat a challenge.  A CAPTCHA or a block page is
+reported with the vendor that served it and what the honest next move is.  When
+the window is visible a person can clear it, and ``fps browse wait --until
+free`` waits for that.  No fingerprint is claimed to pass a solver, because no
+vendor documents one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from fix.redact import redact_persona
+from fpr import net
+from launcher.launch import (
+    LaunchError,
+    apply_persona_overrides,
+    chrome_path,
+    patch_source,
+    proxy_args,
+)
+from launcher.ws import SocketCDP, WebSocketError, http_json
+
+
+class BrowseError(RuntimeError):
+    """Raised for a session that cannot start, attach or act."""
+
+
+# --------------------------------------------------------------------------
+# where sessions live
+# --------------------------------------------------------------------------
+
+def _home() -> Path:
+    return Path(os.environ.get("FPSPOOF_HOME") or (Path.home() / ".fp-spoof")).expanduser()
+
+
+def sessions_dir() -> Path:
+    path = _home() / "sessions"
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
+    return path
+
+
+def _state_path(name: str) -> Path:
+    return sessions_dir() / ("%s.json" % name)
+
+
+def _name_ok(name: str) -> bool:
+    return bool(re.fullmatch(r"[A-Za-z0-9._-]{1,40}", name or ""))
+
+
+def _write_state(name: str, state: Dict[str, Any]) -> None:
+    path = _state_path(name)
+    path.write_text(json.dumps(state, indent=2, default=str))
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid < 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def load_state(name: str) -> Dict[str, Any]:
+    if not _name_ok(name):
+        raise BrowseError("%r is not a session name; use letters, digits, dot, dash" % name)
+    path = _state_path(name)
+    if not path.exists():
+        raise BrowseError("no browsing session named %r; start one with `fps browse open`" % name)
+    try:
+        state = json.loads(path.read_text())
+    except ValueError as exc:
+        raise BrowseError("session file %s is not readable: %s" % (path, exc)) from exc
+    if not _pid_alive(int(state.get("pid") or 0)):
+        path.unlink(missing_ok=True)
+        raise BrowseError("session %r is no longer running; start it again with `fps browse open`" % name)
+    return state
+
+
+def list_sessions() -> List[Dict[str, Any]]:
+    """Every session whose browser is still alive; dead state files are removed."""
+    found: List[Dict[str, Any]] = []
+    for path in sorted(sessions_dir().glob("*.json")):
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        pid = int(state.get("pid") or 0)
+        if not _pid_alive(pid):
+            path.unlink(missing_ok=True)
+            continue
+        found.append({
+            "session": path.stem,
+            "pid": pid,
+            "persona": state.get("persona"),
+            "port": state.get("port"),
+            "headless": state.get("headless"),
+            "started": state.get("started"),
+            "url": state.get("last_url"),
+        })
+    return found
+
+
+# --------------------------------------------------------------------------
+# start
+# --------------------------------------------------------------------------
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_for_devtools(port: int, timeout: float) -> Dict[str, Any]:
+    """Wait until Chrome answers on the loopback port we gave it.
+
+    Chrome 156 announces ``DevTools listening on ...`` on stderr and does not
+    write ``DevToolsActivePort`` for an explicit port, so the endpoint itself is
+    the readiness signal.  An open socket or a banner proves nothing on its own.
+    """
+    deadline = time.time() + timeout
+    last: Optional[BaseException] = None
+    while time.time() < deadline:
+        try:
+            return http_json(port, "/json/version", timeout=2.0)
+        except WebSocketError as exc:
+            last = exc
+            time.sleep(0.15)
+    raise BrowseError("the browser did not answer on 127.0.0.1:%d within %.0fs (%s)"
+                      % (port, timeout, last))
+
+
+def _log_tail(path: Path, limit: int = 500) -> str:
+    """What Chrome said, so a session that will not start is diagnosable."""
+    try:
+        text = path.read_text(errors="replace").strip()
+    except OSError:
+        return ""
+    return text[-limit:]
+
+
+def _persona(name: str) -> Dict[str, Any]:
+    from models import store
+
+    row = store.get(name)
+    if row is None:
+        raise BrowseError("no persona named %r; list them with `fps list`" % name)
+    persona = dict(row.get("persona") or {})
+    persona.setdefault("name", row.get("name"))
+    return persona
+
+
+def open_session(
+    name: str,
+    persona: Dict[str, Any],
+    headless: bool = False,
+    chrome: Optional[str] = None,
+    proxy: Optional[str] = None,
+    url: str = "about:blank",
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """Start a persona browser that later commands attach to."""
+    if not _name_ok(name):
+        raise BrowseError("%r is not a session name; use letters, digits, dot, dash" % name)
+    existing = None
+    if _state_path(name).exists():
+        try:
+            existing = load_state(name)
+        except BrowseError:
+            existing = None
+    if existing is not None:
+        raise BrowseError("session %r is already running (pid %s); close it or pick another --session"
+                          % (name, existing.get("pid")))
+
+    binary = chrome or chrome_path()
+    if not binary or not Path(binary).exists():
+        raise BrowseError("no Chrome/Chromium/Brave/Edge binary found; pass --chrome PATH")
+
+    try:
+        source = patch_source(persona)
+    except LaunchError as exc:
+        raise BrowseError(str(exc)) from exc
+
+    route = proxy if proxy is not None else persona.get("proxy")
+    try:
+        parsed = net.parse(route)
+    except net.ProxyError as exc:
+        raise BrowseError(str(exc)) from exc
+    # A credentialed SOCKS5 route needs a relay to stay up for the whole
+    # session; `fps relay` is that process, so point the persona at it instead
+    # of starting one here and losing it when this command exits.
+    if parsed and str(parsed.get("scheme") or "").lower() == "socks5" and parsed.get("username") is not None:
+        raise BrowseError("a SOCKS5 route with credentials needs a relay: run `fps relay %s` and "
+                          "set the persona's proxy to that loopback port" % (persona.get("name") or "NAME"))
+
+    session_dir = sessions_dir() / name
+    profile = session_dir / "profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    log_path = session_dir / "chrome.log"
+    port = _free_port()
+    args: List[str] = [
+        binary,
+        "--remote-debugging-port=%d" % port,
+        "--user-data-dir=%s" % profile,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--disable-client-side-phishing-detection",
+        "--enable-unsafe-swiftshader",
+        "--metrics-recording-only",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--lang=%s" % ((persona.get("languagesZ") or ["en-US"])[0]),
+    ]
+    args.extend(proxy_args(parsed, persona))
+    if headless:
+        args.append("--headless=new")
+    args.append("about:blank")
+
+    log_file = open(log_path, "wb")
+    try:
+        process = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            # Detached: the browser has to outlive the command that started it.
+            start_new_session=True,
+        )
+    except OSError as exc:
+        log_file.close()
+        raise BrowseError("could not start %s: %s" % (binary, exc)) from exc
+    finally:
+        # The child holds its own descriptor; the parent does not need one.
+        if not log_file.closed:
+            log_file.close()
+
+    try:
+        version = _wait_for_devtools(port, timeout)
+        deadline = time.time() + timeout
+        target = None
+        while time.time() < deadline and target is None:
+            try:
+                targets = http_json(port, "/json/list")
+            except WebSocketError:
+                time.sleep(0.1)
+                continue
+            target = next((t for t in targets if t.get("type") == "page"), None)
+        if target is None:
+            raise BrowseError("the browser opened but served no page target")
+        cdp = SocketCDP.connect(target["webSocketDebuggerUrl"], timeout=timeout)
+        try:
+            apply_persona_overrides(lambda method, params: cdp.call(method, params),
+                                    persona, source)
+            if url and url != "about:blank":
+                _navigate(cdp, url, timeout)
+        finally:
+            cdp.close()
+    except (BrowseError, WebSocketError) as exc:
+        said = _log_tail(log_path)
+        try:
+            process.terminate()
+        except OSError:
+            pass
+        message = "could not configure the browser: %s" % exc
+        if said:
+            message += " (chrome said: %s)" % said.replace("\n", " ")[:300]
+        raise BrowseError(message) from exc
+
+    state = {
+        "session": name,
+        "pid": process.pid,
+        "port": port,
+        "target": target.get("id"),
+        "profile": str(profile),
+        "persona": persona.get("name"),
+        "chrome": binary,
+        "headless": headless,
+        "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "last_url": url,
+        "cdp": version.get("webSocketDebuggerUrl"),
+        # Kept so any later command can restore the identity without reading
+        # the persona store, and without proxy credentials ever being written.
+        "persona_values": redact_persona(persona),
+    }
+    _write_state(name, state)
+    return {
+        "ok": True,
+        "session": name,
+        "pid": process.pid,
+        "persona": persona.get("name"),
+        "headless": headless,
+        "port": port,
+        "profile": str(profile),
+        "cdp": state["cdp"],
+        "next": "fps browse snapshot --session %s" % name,
+    }
+
+
+def _connect(name: str) -> Tuple[SocketCDP, Dict[str, Any]]:
+    state = load_state(name)
+    try:
+        targets = http_json(int(state["port"]), "/json/list")
+    except WebSocketError as exc:
+        raise BrowseError("session %r is not answering: %s" % (name, exc)) from exc
+    page = None
+    if state.get("target"):
+        page = next((t for t in targets if t.get("id") == state["target"]), None)
+    page = page or next((t for t in targets if t.get("type") == "page"), None)
+    if page is None:
+        raise BrowseError("session %r has no open page" % name)
+    try:
+        cdp = SocketCDP.connect(page["webSocketDebuggerUrl"])
+    except WebSocketError as exc:
+        raise BrowseError("cannot attach to session %r: %s" % (name, exc)) from exc
+    # CDP emulation belongs to the session that sent it: when a command's
+    # socket closes, the override goes with it, and the next command would read
+    # the browser's own user agent. One `eval navigator.userAgent` from a second
+    # command proved it (it said HeadlessChrome). So every attach re-applies the
+    # persona before it acts, and the new-document script is registered for the
+    # documents this command creates.
+    persona_values = state.get("persona_values") or {}
+    if persona_values:
+        try:
+            apply_persona_overrides(lambda method, params: cdp.call(method, params),
+                                    persona_values, patch_source(persona_values))
+        except (LaunchError, WebSocketError) as exc:
+            cdp.close()
+            raise BrowseError("cannot apply the persona to session %r: %s" % (name, exc)) from exc
+    return cdp, state
+
+
+# --------------------------------------------------------------------------
+# what the page reports
+# --------------------------------------------------------------------------
+
+SNAPSHOT_JS = r"""
+(() => {
+  const clean = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity || 1) > 0.05;
+  };
+  const label = (el) => {
+    if (el.labels && el.labels.length) return clean(el.labels[0].textContent);
+    return clean(el.getAttribute('aria-label') || el.getAttribute('title') ||
+      el.getAttribute('placeholder') || el.getAttribute('alt') ||
+      (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' ? el.value : '') ||
+      el.textContent || '');
+  };
+  const selectorFor = (el) => {
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) {
+      return '#' + CSS.escape(el.id);
+    }
+    const name = el.getAttribute('name');
+    if (name) {
+      const candidate = el.tagName.toLowerCase() + '[name="' + name.replace(/"/g, '\\"') + '"]';
+      if (document.querySelectorAll(candidate).length === 1) return candidate;
+    }
+    for (const attr of ['data-testid', 'data-test']) {
+      const value = el.getAttribute(attr);
+      if (!value) continue;
+      const candidate = el.tagName.toLowerCase() + '[' + attr + '="' + value.replace(/"/g, '\\"') + '"]';
+      if (document.querySelectorAll(candidate).length === 1) return candidate;
+    }
+    const parts = [];
+    let node = el;
+    while (node && node.nodeType === 1 && node !== document.documentElement) {
+      let part = node.tagName.toLowerCase();
+      const parent = node.parentElement;
+      if (!parent) break;
+      const siblings = Array.prototype.filter.call(parent.children, (child) => child.tagName === node.tagName);
+      if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+      parts.unshift(part);
+      node = parent;
+    }
+    return parts.join(' > ');
+  };
+  const INTERACTIVE = 'a[href], button, input, select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=switch], [role=tab], [role=menuitem], [role=combobox], [contenteditable=""], [contenteditable=true], [onclick], label[for]';
+  let nodes = [];
+  try { nodes = Array.prototype.slice.call(document.querySelectorAll(INTERACTIVE)); } catch (e) { nodes = []; }
+  const elements = [];
+  for (const el of nodes) {
+    if (elements.length >= 300) break;
+    if (!visible(el)) continue;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'hidden') continue;
+    const rect = el.getBoundingClientRect();
+    elements.push({
+      ref: 'e' + elements.length,
+      tag: el.tagName.toLowerCase(),
+      type: type || null,
+      role: el.getAttribute('role') || (el.tagName === 'A' ? 'link' : el.tagName.toLowerCase()),
+      name: label(el).slice(0, 120),
+      href: el.tagName === 'A' ? String(el.href || '').slice(0, 300) : null,
+      value: ['INPUT', 'TEXTAREA', 'SELECT'].indexOf(el.tagName) >= 0 ? clean(el.value).slice(0, 120) : null,
+      disabled: !!el.disabled,
+      selector: selectorFor(el),
+      box: [Math.round(rect.left + window.scrollX), Math.round(rect.top + window.scrollY),
+            Math.round(rect.width), Math.round(rect.height)]
+    });
+  }
+  const text = clean(document.body ? document.body.innerText : '');
+  const frames = Array.prototype.map.call(document.querySelectorAll('iframe'),
+    (frame) => String(frame.src || '')).slice(0, 40);
+  const nav = (performance.getEntriesByType('navigation') || [])[0] || {};
+  return {
+    url: location.href,
+    title: document.title || '',
+    status: typeof nav.responseStatus === 'number' ? nav.responseStatus : null,
+    ready: document.readyState,
+    text: text.slice(0, 8000),
+    truncated: text.length > 8000,
+    elements: elements,
+    frames: frames,
+    html: document.documentElement ? document.documentElement.outerHTML.slice(0, 40000) : ''
+  };
+})()
+"""
+
+# Vendor markers, from what each vendor serves rather than from a claim about
+# scoring.  Order matters: the most specific marker wins.
+VENDORS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("cloudflare", ("challenges.cloudflare.com", "just a moment", "checking your browser",
+                    "cf-chl", "attention required")),
+    ("datadome", ("captcha-delivery.com", "datadome-captcha")),
+    ("perimeterx", ("px-captcha", "press & hold", "perimeterx")),
+    ("akamai", ("reference #", "sec-if-cpt")),
+    ("imperva", ("incapsula", "request unsuccessful")),
+    ("hcaptcha", ("hcaptcha.com", "h-captcha")),
+    ("recaptcha", ("recaptcha", "g-recaptcha")),
+)
+
+ACTIONS = {
+    "challenge": ("the window is visible: clear it there as a person, then run "
+                  "`fps browse wait --until free` and continue"),
+    "denied": ("the site refused this route; use its API or an account, or a different "
+               "persona and egress -- not a different header"),
+    "rate-limited": ("wait and retry later: the request rate caused this, not the identity"),
+    "script-only": ("this page needs JavaScript or a different route; read `frames` and `html`"),
+}
+
+
+def classify_block(view: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Which vendor served this page, if it is a challenge or a refusal.
+
+    A CAPTCHA widget embedded in a page that otherwise has content is a form
+    control, not a wall, so the frame alone is not enough: a challenge also has
+    to read like one (short body, challenge title) or arrive as an error status.
+    """
+    title = str(view.get("title") or "").lower()
+    text = str(view.get("text") or "").lower()
+    frames = " ".join(str(frame).lower() for frame in (view.get("frames") or []))
+    try:
+        status = int(view.get("status")) if view.get("status") is not None else None
+    except (TypeError, ValueError):
+        status = None
+    haystack = " ".join((title, text[:2000], frames))
+
+    vendor = next((name for name, markers in VENDORS
+                   if any(marker in haystack for marker in markers)), None)
+    if vendor is None:
+        if status in (401, 403, 407):
+            return {"vendor": "denied", "kind": "denied", "status": status,
+                    "action": ACTIONS["denied"]}
+        if status == 429:
+            return {"vendor": "rate-limited", "kind": "rate-limited", "status": status,
+                    "action": ACTIONS["rate-limited"]}
+        if status in (503, 520) and len(text) < 400:
+            return {"vendor": "denied", "kind": "denied", "status": status,
+                    "action": ACTIONS["denied"]}
+        return None
+
+    challenge_title = any(marker in title for marker in
+                          ("just a moment", "attention required", "access denied",
+                           "are you a robot", "verify"))
+    challenge_text = any(marker in text[:600] for marker in
+                         ("verify you are human", "checking your browser", "press & hold",
+                          "enable javascript and cookies", "unusual traffic"))
+    short_body = len(text) < 600
+    if not (challenge_title or challenge_text or status in (403, 429, 503) or short_body):
+        # A real page with a captcha on it: report the widget, not a block.
+        return None
+    kind = "challenge"
+    if status == 429:
+        kind = "rate-limited"
+    elif vendor in ("akamai", "imperva") and not challenge_text:
+        kind = "denied"
+    return {"vendor": vendor, "kind": kind, "status": status, "action": ACTIONS[kind]}
+
+
+def _view(cdp: SocketCDP) -> Dict[str, Any]:
+    data = cdp.evaluate(SNAPSHOT_JS)
+    if not isinstance(data, dict):
+        raise BrowseError("the page returned no view")
+    return data
+
+
+def _present(view: Dict[str, Any], html: bool = False) -> Dict[str, Any]:
+    """The view an agent reads: everything it needs, nothing it must skip."""
+    shown = dict(view)
+    if not html:
+        shown.pop("html", None)
+    shown["blocked"] = classify_block(view)
+    return shown
+
+
+# --------------------------------------------------------------------------
+# acting
+# --------------------------------------------------------------------------
+
+KEYS = {
+    "Enter": (13, "Enter", "\r"),
+    "Tab": (9, "Tab", None),
+    "Escape": (27, "Escape", None),
+    "Backspace": (8, "Backspace", None),
+    "Delete": (46, "Delete", None),
+    "ArrowUp": (38, "ArrowUp", None),
+    "ArrowDown": (40, "ArrowDown", None),
+    "ArrowLeft": (37, "ArrowLeft", None),
+    "ArrowRight": (39, "ArrowRight", None),
+    "PageUp": (33, "PageUp", None),
+    "PageDown": (34, "PageDown", None),
+    "Home": (36, "Home", None),
+    "End": (35, "End", None),
+    "Space": (32, "Space", " "),
+}
+
+
+def _navigate(cdp: SocketCDP, url: str, timeout: float) -> None:
+    result = cdp.call("Page.navigate", {"url": url}, timeout=timeout)
+    error = result.get("errorText")
+    if error:
+        raise BrowseError("could not load %s: %s" % (url, error))
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if cdp.evaluate("document.readyState") == "complete":
+                return
+        except WebSocketError:
+            pass
+        time.sleep(0.15)
+
+
+def _point(cdp: SocketCDP, ref: str) -> Dict[str, Any]:
+    """Viewport coordinates for a snapshot ref (``e3``) or a CSS selector."""
+    ref = (ref or "").strip()
+    if not ref:
+        raise BrowseError("pass an element ref from `fps browse snapshot`, or a CSS selector")
+    if re.fullmatch(r"e\d+", ref):
+        elements = _view(cdp).get("elements") or []
+        index = int(ref[1:])
+        if index >= len(elements):
+            raise BrowseError("no %s on this page; run `fps browse snapshot` again" % ref)
+        selector = elements[index]["selector"]
+    else:
+        selector = ref
+    expression = """(() => {
+      const el = document.querySelector(%s);
+      if (!el) return null;
+      el.scrollIntoView({block: 'center', inline: 'center'});
+      const rect = el.getBoundingClientRect();
+      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2,
+              tag: el.tagName.toLowerCase(),
+              name: (el.getAttribute('aria-label') || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+              selector: %s};
+    })()""" % (json.dumps(selector), json.dumps(selector))
+    point = cdp.evaluate(expression)
+    if not isinstance(point, dict):
+        raise BrowseError("nothing matches %r on this page" % selector)
+    return point
+
+
+def _click_at(cdp: SocketCDP, x: float, y: float) -> None:
+    """Move, then press and release, so the pointer does not teleport."""
+    start_x, start_y = x - 90.0, y - 60.0
+    for step in range(1, 6):
+        ratio = step / 5.0
+        cdp.call("Input.dispatchMouseEvent", {
+            "type": "mouseMoved",
+            "x": round(start_x + (x - start_x) * ratio, 2),
+            "y": round(start_y + (y - start_y) * ratio, 2),
+            "buttons": 0,
+        })
+        time.sleep(0.012)
+    cdp.call("Input.dispatchMouseEvent", {
+        "type": "mousePressed", "x": x, "y": y, "button": "left",
+        "clickCount": 1, "buttons": 1,
+    })
+    time.sleep(0.05)
+    cdp.call("Input.dispatchMouseEvent", {
+        "type": "mouseReleased", "x": x, "y": y, "button": "left",
+        "clickCount": 1, "buttons": 0,
+    })
+
+
+def _settle(cdp: SocketCDP, wait: float) -> None:
+    if wait > 0:
+        time.sleep(wait)
+        return
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        try:
+            if cdp.evaluate("document.readyState") == "complete":
+                return
+        except WebSocketError:
+            return
+        time.sleep(0.1)
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+def navigate(name: str, url: str, timeout: float = 30.0) -> Dict[str, Any]:
+    cdp, state = _connect(name)
+    try:
+        _navigate(cdp, url, timeout)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    state["last_url"] = view.get("url")
+    _write_state(name, state)
+    return {
+        "ok": classify_block(view) is None,
+        "session": name,
+        "url": view.get("url"),
+        "title": view.get("title"),
+        "status": view.get("status"),
+        "blocked": classify_block(view),
+        "text": str(view.get("text") or "")[:1500],
+    }
+
+
+def snapshot(name: str, html: bool = False) -> Dict[str, Any]:
+    cdp, state = _connect(name)
+    try:
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    state["last_url"] = view.get("url")
+    _write_state(name, state)
+    shown = _present(view, html=html)
+    # A blocked page still has content worth reading, so the verb succeeds and
+    # reports the block; only `go` treats a wall as a failed navigation.
+    result = {"ok": True, "session": name}
+    result.update(shown)
+    return result
+
+
+def read(name: str) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    return {
+        "ok": True,
+        "session": name,
+        "url": view.get("url"),
+        "title": view.get("title"),
+        "text": view.get("text") or "",
+        "truncated": view.get("truncated"),
+        "blocked": classify_block(view),
+    }
+
+
+def click(name: str, ref: str, wait: float = 0.0) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        point = _point(cdp, ref)
+        _click_at(cdp, float(point["x"]), float(point["y"]))
+        _settle(cdp, wait)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    return {
+        "ok": True,
+        "session": name,
+        "clicked": {"ref": ref, "tag": point.get("tag"), "name": point.get("name")},
+        "url": view.get("url"),
+        "title": view.get("title"),
+        "blocked": classify_block(view),
+        "elements": len(view.get("elements") or []),
+    }
+
+
+def type_text(name: str, ref: str, text: str, submit: bool = False) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        point = _point(cdp, ref)
+        _click_at(cdp, float(point["x"]), float(point["y"]))
+        for char in text:
+            cdp.call("Input.dispatchKeyEvent", {
+                "type": "keyDown", "text": char, "unmodifiedText": char, "key": char,
+            })
+            cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": char})
+            time.sleep(0.025)
+        if submit:
+            press_keys(cdp, "Enter")
+        _settle(cdp, 0.0)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    return {
+        "ok": True,
+        "session": name,
+        "typed": {"ref": ref, "chars": len(text), "submit": bool(submit)},
+        "url": view.get("url"),
+        "blocked": classify_block(view),
+    }
+
+
+def press_keys(cdp: SocketCDP, key: str) -> None:
+    entry = KEYS.get(key)
+    if entry is None:
+        raise BrowseError("unknown key %r; use one of %s" % (key, ", ".join(sorted(KEYS))))
+    code, name, text = entry
+    base = {"key": name, "code": name, "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code}
+    if text:
+        base["text"] = text
+        base["unmodifiedText"] = text
+    cdp.call("Input.dispatchKeyEvent", dict(base, type="keyDown"))
+    # ``text`` belongs on keyDown only: CDP rejects an empty string on keyUp.
+    cdp.call("Input.dispatchKeyEvent", dict(base, type="keyUp"))
+
+
+def press(name: str, key: str) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        press_keys(cdp, key)
+        _settle(cdp, 0.0)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    return {"ok": True, "session": name, "key": key, "url": view.get("url"),
+            "blocked": classify_block(view)}
+
+
+def scroll(name: str, delta: int) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        size = cdp.evaluate("({w: window.innerWidth, h: window.innerHeight})") or {}
+        cdp.call("Input.dispatchMouseEvent", {
+            "type": "mouseWheel",
+            "x": int(size.get("w") or 800) // 2,
+            "y": int(size.get("h") or 600) // 2,
+            "deltaX": 0,
+            "deltaY": int(delta),
+        })
+        time.sleep(0.3)
+        where = cdp.evaluate("({y: window.scrollY, height: document.body ? document.body.scrollHeight : 0})")
+    finally:
+        cdp.close()
+    return {"ok": True, "session": name, "scrollY": (where or {}).get("y"),
+            "pageHeight": (where or {}).get("height")}
+
+
+def evaluate(name: str, expression: str) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        value = cdp.evaluate(expression)
+    finally:
+        cdp.close()
+    return {"ok": True, "session": name, "value": value}
+
+
+def screenshot(name: str, path: str) -> Dict[str, Any]:
+    cdp, _ = _connect(name)
+    try:
+        data = cdp.call("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
+    finally:
+        cdp.close()
+    import base64
+
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(base64.b64decode(data.get("data") or ""))
+    return {"ok": True, "session": name, "path": str(target), "bytes": target.stat().st_size}
+
+
+def wait_until(name: str, until: str = "free", selector: Optional[str] = None,
+               timeout: float = 30.0) -> Dict[str, Any]:
+    """Wait for a challenge to clear, or for an element to appear."""
+    started = time.time()
+    deadline = started + timeout
+    last: Dict[str, Any] = {}
+    while time.time() < deadline:
+        cdp, _ = _connect(name)
+        try:
+            view = _view(cdp)
+            blocked = classify_block(view)
+            last = {"url": view.get("url"), "blocked": blocked}
+            if until == "free":
+                if blocked is None:
+                    return {"ok": True, "session": name,
+                            "waited": round(time.time() - started, 1),
+                            "url": view.get("url"), "title": view.get("title")}
+            elif until == "selector":
+                if not selector:
+                    raise BrowseError("--until selector needs --selector")
+                found = cdp.evaluate("!!document.querySelector(%s)" % json.dumps(selector))
+                if found:
+                    return {"ok": True, "session": name, "url": view.get("url"),
+                            "selector": selector}
+            else:
+                raise BrowseError("--until must be `free` or `selector`")
+        finally:
+            cdp.close()
+        time.sleep(0.5)
+    return {"ok": False, "session": name, "error": "timed out after %.0fs" % timeout, "last": last}
+
+
+def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
+    state = load_state(name)
+    try:
+        cdp = SocketCDP.connect(state["cdp"], timeout=5)
+        try:
+            cdp.call("Browser.close", timeout=5)
+        finally:
+            cdp.close()
+    except (WebSocketError, KeyError):
+        try:
+            os.kill(int(state["pid"]), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    deadline = time.time() + 5
+    while time.time() < deadline and _pid_alive(int(state.get("pid") or 0)):
+        time.sleep(0.1)
+    _state_path(name).unlink(missing_ok=True)
+    if purge:
+        shutil.rmtree(sessions_dir() / name, ignore_errors=True)
+    return {"ok": True, "session": name, "closed": True, "profile_kept": not purge}
+
+
+# --------------------------------------------------------------------------
+# one entry point for the CLI
+# --------------------------------------------------------------------------
+
+def run(args: Any) -> Dict[str, Any]:
+    """Dispatch one ``fps browse`` verb and translate every failure."""
+    command = getattr(args, "browse_command", None)
+    name = getattr(args, "session", "default") or "default"
+    try:
+        if command == "open":
+            return open_session(name, _persona(args.persona), headless=args.headless,
+                                chrome=args.chrome, proxy=args.proxy,
+                                url=args.url, timeout=args.timeout)
+        if command == "state":
+            return {"ok": True, "sessions": list_sessions()}
+        if command == "go":
+            return navigate(name, args.url, timeout=args.timeout)
+        if command == "snapshot":
+            return snapshot(name, html=args.html)
+        if command == "read":
+            return read(name)
+        if command == "click":
+            return click(name, args.ref, wait=args.wait)
+        if command == "type":
+            return type_text(name, args.ref, args.text, submit=args.submit)
+        if command == "key":
+            return press(name, args.key)
+        if command == "scroll":
+            return scroll(name, args.delta)
+        if command == "eval":
+            return evaluate(name, args.expression)
+        if command == "shot":
+            return screenshot(name, args.path)
+        if command == "wait":
+            return wait_until(name, until=args.until, selector=args.selector,
+                              timeout=args.timeout)
+        if command == "close":
+            return close_session(name, purge=args.purge)
+        raise BrowseError("unknown browse command %r" % (command,))
+    except BrowseError:
+        raise
+    except (WebSocketError, LaunchError) as exc:
+        raise BrowseError(str(exc)) from exc

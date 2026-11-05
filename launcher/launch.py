@@ -96,6 +96,41 @@ def user_agent_metadata(persona: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def apply_persona_overrides(send, persona: Dict[str, Any], source: str,
+                            emulate_timezone: bool = True) -> None:
+    """Send the persona's emulation calls, in the order a page must see them.
+
+    ``send(method, params)`` is transport-agnostic: the launcher passes its pipe
+    client, a browsing session passes its socket, so both apply the same values
+    from the same place instead of two copies of the same list.
+    """
+    send(
+        "Emulation.setUserAgentOverride",
+        {
+            "userAgent": persona.get("ua") or "",
+            "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
+            "platform": persona.get("platformKey") or "Win32",
+            "userAgentMetadata": user_agent_metadata(persona),
+        },
+    )
+    send(
+        "Emulation.setDeviceMetricsOverride",
+        {
+            "width": int(persona.get("screenX") or 1920),
+            "height": int(persona.get("screenY") or 1080),
+            "deviceScaleFactor": float(persona.get("pixelRatio") or 1.0),
+            "mobile": bool((persona.get("userAgentData") or {}).get("mobile")),
+            "screenWidth": int(persona.get("screenX") or 1920),
+            "screenHeight": int(persona.get("screenY") or 1080),
+        },
+    )
+    if persona.get("timezone") and emulate_timezone:
+        send("Emulation.setTimezoneOverride", {"timezoneId": persona["timezone"]})
+    if persona.get("languagesZ"):
+        send("Emulation.setLocaleOverride", {"locale": persona["languagesZ"][0]})
+    send("Page.addScriptToEvaluateOnNewDocument", {"source": source})
+
+
 class Session:
     """A running browser with a persona attached."""
 
@@ -454,36 +489,9 @@ def launch(
         cdp.call("Runtime.enable", session_id=session_id)
 
         if apply_persona:
-            cdp.call(
-                "Emulation.setUserAgentOverride",
-                {
-                    "userAgent": persona.get("ua") or "",
-                    "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
-                    "platform": persona.get("platformKey") or "Win32",
-                    "userAgentMetadata": user_agent_metadata(persona),
-                },
-                session_id=session_id,
-            )
-            cdp.call(
-                "Emulation.setDeviceMetricsOverride",
-                {
-                    "width": int(persona.get("screenX") or 1920),
-                    "height": int(persona.get("screenY") or 1080),
-                    "deviceScaleFactor": float(persona.get("pixelRatio") or 1.0),
-                    "mobile": bool((persona.get("userAgentData") or {}).get("mobile")),
-                    "screenWidth": int(persona.get("screenX") or 1920),
-                    "screenHeight": int(persona.get("screenY") or 1080),
-                },
-                session_id=session_id,
-            )
-            if persona.get("timezone") and emulate_timezone:
-                cdp.call("Emulation.setTimezoneOverride", {"timezoneId": persona["timezone"]}, session_id=session_id)
-            if persona.get("languagesZ"):
-                cdp.call("Emulation.setLocaleOverride", {"locale": persona["languagesZ"][0]}, session_id=session_id)
-            cdp.call(
-                "Page.addScriptToEvaluateOnNewDocument",
-                {"source": source},
-                session_id=session_id,
+            apply_persona_overrides(
+                lambda method, params: cdp.call(method, params, session_id=session_id),
+                persona, source, emulate_timezone=emulate_timezone,
             )
     except CDPError as exc:
         try:

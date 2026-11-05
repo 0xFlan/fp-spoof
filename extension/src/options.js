@@ -811,6 +811,7 @@ setTimeout(() => { button.textContent = label; }, 1600);
 wireCopy('audit-copy', () => el('audit-command') && el('audit-command').textContent);
 wireCopy('ai-copy', () => el('ai-brief') && el('ai-brief').textContent);
 wireCopy('ai-skill-copy', () => el('ai-skill') && el('ai-skill').textContent);
+wireCopy('ai-browse-copy', () => el('ai-browse') && el('ai-browse').textContent);
 async function loadAudit() {
 const badge = el('audit-score');
 if (!badge) return;

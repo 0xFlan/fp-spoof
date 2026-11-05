@@ -656,6 +656,29 @@ python tools/stealth_probe.py --name chrome-windows-0000 --json
 `tools/ci.py` runs the probe before the release build when a Chromium-family
 browser is installed, and says so out loud when there is none.
 
+### Let an agent browse
+
+An agent asked to go and do something needs a browser it can look at and act in,
+not one page fetched and thrown away. A browsing session is a real Chrome,
+headful by default, with the persona applied before the first navigation:
+
+```bash
+fps browse open --persona chrome-mac-0000 --url https://example.com
+fps browse snapshot          # text, elements and refs, plus any block it met
+fps browse click e4
+fps browse type e2 "search terms" --submit
+fps browse read
+fps browse close
+```
+
+Only Chrome stays running: there is no daemon of ours, nothing listening beyond
+loopback, and no protocol version to maintain. Each command attaches, does one
+thing and exits, so an agent loops on ordinary shell calls. A challenge page
+comes back named with the vendor that served it and what the honest next move
+is -- the window is visible, so a person clears it and
+`fps browse wait --until free` carries on. Nothing here claims to solve a
+CAPTCHA, because no vendor documents what a solver would have to satisfy.
+
 ### Work with an AI
 
 There is no server to run. A skill tells an agent how to work here, and one
@@ -703,6 +726,7 @@ standing plan and done criteria are in [`docs/MISSION.md`](docs/MISSION.md).
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
 | `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. `--persona NAME` sends a stored persona's headers and proxy route; `--render` runs the page in a real browser carrying that persona. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps browse ...` | Drive a persona browser as an agent: `open`, `go`, `snapshot`, `click`, `type`, `key`, `scroll`, `read`, `eval`, `shot`, `wait`, `close`. The browser stays up between commands; each command attaches, acts and exits. A block page is reported with the vendor that served it, never retried. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -1009,7 +1033,7 @@ Current output:
 
 - **33 persona, workflow and hand-off areas** mapped;
 - **0 missing control IDs**;
-- **88 wired controls** in the advanced page.
+- **89 wired controls** in the advanced page.
 
 The Profiles card covers the remaining tasks:
 

@@ -28,6 +28,17 @@
   `python tools/sync_audit.py` publishes that result to the one file a page can
   read.
 
+- An agent can drive a browser, not just fetch pages. `fps browse open` starts a
+  real Chrome with the persona applied before the first navigation and keeps it
+  running; `snapshot`, `click`, `type`, `key`, `scroll`, `read`, `eval`, `shot`,
+  `wait` and `close` each attach to it, do one thing and exit. The only process
+  that stays alive is Chrome itself -- no daemon, nothing bound beyond loopback,
+  no account -- and the attach never calls `Runtime.enable`, the console-domain
+  command that lets a page detect a driver. A challenge comes back named with
+  the vendor that served it and the honest next move; `wait --until free` waits
+  for a person to clear it in the visible window, because no vendor documents
+  what a solver would have to satisfy.
+
 - The fingerprint-surface audit is scored and diffable, and covers the traps
   that descriptor shape does not. `tools/stealth_probe.py` measures descriptor
   facts, canvas behaviour, audio behaviour and realm agreement twice in the same

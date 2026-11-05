@@ -51,12 +51,13 @@ FIELDS = {
     "delete / stats / diff": ["delete", "stats-run", "stats-out", "diff-run", "diff-out"],
     "browser verify hand-off": ["verify-run", "verify-note"],
     "surface audit score": ["audit-score", "audit-rows", "audit-copy"],
-    "AI hand-off": ["ai-brief", "ai-skill", "ai-copy", "ai-skill-copy"],
+    "AI hand-off": ["ai-brief", "ai-skill", "ai-copy", "ai-skill-copy",
+                    "ai-browse", "ai-browse-copy"],
 }
 
 CLI_COMMANDS = ["gen", "list", "show", "validate", "delete", "export", "stats",
                 "launch", "verify", "roll", "geo", "proxy", "vpn", "egress",
-                "diff", "extension", "agent", "brief"]
+                "diff", "extension", "agent", "brief", "browse"]
 CLI_IN_UI = {
     "gen": "devices rail (generated profiles) + Reset/reroll",
     "list": "devices rail",
@@ -76,6 +77,7 @@ CLI_IN_UI = {
     "extension": "extension path printed by fps extension",
     "agent": "no GUI control by design: fps agent fetches URLs for scripts, not a browser control",
     "brief": "#ai-copy copies `fps brief`; #ai-skill-copy copies the skill path; the skill itself is skill/facet/SKILL.md",
+    "browse": "#ai-browse copies the session command; an agent browser is driven from a terminal, not by clicking a page", 
 }
 
 missing = []

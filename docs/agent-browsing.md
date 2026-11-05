@@ -114,3 +114,47 @@ honours `Retry-After`, and asks for only what changed. Those are the failures
 that turn an allowed client into a rate-limited one. `--persona` and `--render`
 cover the other half: a request whose shape matches the device it claims to be,
 and content that only exists after a browser has run the page.
+
+## Driving a browser: `fps browse`
+
+Fetching answers "what does this URL say". Doing something on a site is a
+sequence -- read, decide, click, type, read again -- so a browsing session keeps
+one real Chrome alive and lets each command attach to it.
+
+```bash
+fps browse open --persona chrome-mac-0000 --url https://example.com
+fps browse snapshot        # {url, title, status, text, elements[], frames[], blocked}
+fps browse click e4        # ref from snapshot, or any CSS selector
+fps browse type e2 "hello" --submit
+fps browse read            # visible text only, for a long page
+fps browse key Enter
+fps browse scroll 800
+fps browse eval "document.title"
+fps browse shot page.png
+fps browse wait --until free --timeout 120
+fps browse state           # sessions that are still running
+fps browse close [--purge]
+```
+
+| Property | What it does |
+| --- | --- |
+| Process model | Chrome is started detached and outlives the command that started it. Each verb attaches over Chrome's loopback DevTools port, acts, and exits. There is no daemon of ours and nothing to keep compatible. |
+| Persona | Applied before the first navigation and re-applied on every attach, by the same call list the launcher uses. CDP emulation belongs to the session that sent it, so a command that skipped this would read the browser's real user agent -- which is exactly how the bug was found. The profile lives under `$FPSPOOF_HOME/sessions/<name>/profile`, so a login survives `close` and the next `open`. |
+| Protocol hygiene | `Runtime.enable` is never sent. Enabling the console domain is what lets a page detect a driver through stack serialisation, and `Runtime.evaluate` works without it. |
+| Window | Visible by default. `--headless` exists for automation but is a documented signal, so it is not the default here. |
+| Input | `click` moves the pointer in steps before pressing, and `type` sends one key event per character, so the events come through the browser's input pipeline rather than as synthetic page events. |
+| Blocks | `snapshot`, `go` and `read` report `blocked` with the vendor that served it (Cloudflare, DataDome, Akamai, PerimeterX, Imperva, hCaptcha, reCAPTCHA) and what the honest next move is. A CAPTCHA widget on a page that otherwise has content is reported as a widget, not as a wall. |
+| Attaching elsewhere | `open` prints the browser-level `cdp` URL, for a framework that insists on driving the browser itself. A stock Playwright/Puppeteer attach adds its own signals (`Runtime.enable`, injected scripts, launch flags); the `browse` verbs are the path that does not. |
+
+### What it refuses to pretend
+
+- **No CAPTCHA solving.** Vendors do not publish what their challenge scores, so
+  any claim to pass one by fingerprint is unfalsifiable. The session reports the
+  vendor and, when the window is visible, waits for a person.
+- **No header-only fixes for a refusal.** A `403` from a bot manager is a
+  decision about the route and the account, and re-sending it with another
+  persona is the behaviour that gets a range blocked.
+- **No TLS bridge.** The optional uTLS bridge is a launcher feature; a browsing
+  session uses Chrome's own network stack, which is the point of using a browser.
+- **No SOCKS5 credentials in a session.** A relay has to outlive the command;
+  run `fps relay NAME` and point the persona at its loopback port.

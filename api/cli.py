@@ -1016,6 +1016,25 @@ def cmd_agent(args: argparse.Namespace) -> int:
     return status
 
 
+def cmd_browse(args: argparse.Namespace) -> int:
+    """Drive one persona browser, one command at a time.
+
+    The browser outlives the command: each verb attaches to it, does one thing
+    and exits, so an agent loops on plain shell calls instead of holding a
+    protocol session open.  Nothing of ours stays running, and no daemon or
+    account is involved -- Chrome is the only process kept alive.
+    """
+    from launcher import browse
+
+    try:
+        result = browse.run(args)
+    except browse.BrowseError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, default=str))
+        return 2
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result.get("ok", True) else 1
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     left = store.get(args.left)
     right = store.get(args.right)
@@ -1287,6 +1306,88 @@ def build_parser() -> argparse.ArgumentParser:
     workspace_import.add_argument("path")
     workspace_import.add_argument("--mode", choices=("merge", "replace"), default="merge")
     workspace_import.set_defaults(handler=cmd_workspace_import)
+
+    def _session_flag(parser_: argparse.ArgumentParser) -> None:
+        parser_.add_argument("--session", default="default",
+                             help="which browsing session (default: default)")
+
+    browse_cmd = sub.add_parser("browse", help="drive a persona browser one command at a time")
+    browse_sub = browse_cmd.add_subparsers(dest="browse_command", required=True)
+
+    browse_open = browse_sub.add_parser("open", help="start a persona browser and keep it running")
+    browse_open.add_argument("--persona", required=True)
+    _session_flag(browse_open)
+    browse_open.add_argument("--url", default="about:blank")
+    browse_open.add_argument("--headless", action="store_true",
+                             help="hide the window; visible is the default because headless is a signal")
+    browse_open.add_argument("--chrome", default=None)
+    browse_open.add_argument("--proxy", default=None,
+                             help="override the persona route: scheme://host:port")
+    browse_open.add_argument("--timeout", type=float, default=30.0)
+    browse_open.set_defaults(handler=cmd_browse)
+
+    browse_state = browse_sub.add_parser("state", help="list running sessions")
+    browse_state.set_defaults(handler=cmd_browse)
+
+    browse_go = browse_sub.add_parser("go", help="navigate the session")
+    browse_go.add_argument("url")
+    _session_flag(browse_go)
+    browse_go.add_argument("--timeout", type=float, default=30.0)
+    browse_go.set_defaults(handler=cmd_browse)
+
+    browse_snapshot = browse_sub.add_parser("snapshot", help="the text, elements and refs on screen")
+    _session_flag(browse_snapshot)
+    browse_snapshot.add_argument("--html", action="store_true", help="include the page HTML")
+    browse_snapshot.set_defaults(handler=cmd_browse)
+
+    browse_read = browse_sub.add_parser("read", help="the visible text only")
+    _session_flag(browse_read)
+    browse_read.set_defaults(handler=cmd_browse)
+
+    browse_click = browse_sub.add_parser("click", help="click an element ref or selector")
+    browse_click.add_argument("ref", help="snapshot ref (e3) or a CSS selector")
+    _session_flag(browse_click)
+    browse_click.add_argument("--wait", type=float, default=0.0)
+    browse_click.set_defaults(handler=cmd_browse)
+
+    browse_type = browse_sub.add_parser("type", help="focus a field and type into it")
+    browse_type.add_argument("ref")
+    browse_type.add_argument("text")
+    _session_flag(browse_type)
+    browse_type.add_argument("--submit", action="store_true", help="press Enter afterwards")
+    browse_type.set_defaults(handler=cmd_browse)
+
+    browse_key = browse_sub.add_parser("key", help="press one key")
+    browse_key.add_argument("key")
+    _session_flag(browse_key)
+    browse_key.set_defaults(handler=cmd_browse)
+
+    browse_scroll = browse_sub.add_parser("scroll", help="scroll the page by a pixel delta")
+    browse_scroll.add_argument("delta", type=int)
+    _session_flag(browse_scroll)
+    browse_scroll.set_defaults(handler=cmd_browse)
+
+    browse_eval = browse_sub.add_parser("eval", help="evaluate one expression in the page")
+    browse_eval.add_argument("expression")
+    _session_flag(browse_eval)
+    browse_eval.set_defaults(handler=cmd_browse)
+
+    browse_shot = browse_sub.add_parser("shot", help="write a screenshot")
+    browse_shot.add_argument("path")
+    _session_flag(browse_shot)
+    browse_shot.set_defaults(handler=cmd_browse)
+
+    browse_wait = browse_sub.add_parser("wait", help="wait for a challenge to clear or an element to appear")
+    _session_flag(browse_wait)
+    browse_wait.add_argument("--until", choices=("free", "selector"), default="free")
+    browse_wait.add_argument("--selector", default=None)
+    browse_wait.add_argument("--timeout", type=float, default=30.0)
+    browse_wait.set_defaults(handler=cmd_browse)
+
+    browse_close = browse_sub.add_parser("close", help="stop the session")
+    _session_flag(browse_close)
+    browse_close.add_argument("--purge", action="store_true", help="delete the profile too")
+    browse_close.set_defaults(handler=cmd_browse)
 
     return parser
 

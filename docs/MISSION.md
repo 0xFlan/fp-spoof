@@ -97,6 +97,13 @@ Acceptance: `tests/test_brief.py` green; `fps brief` names the failing rows from
 the saved audit; the skill ships in the tree; the advanced page shows both entry
 points.
 
+The other half of agent visibility is driving, not reading: `fps browse` keeps
+one browser alive across commands, so an agent takes `snapshot`, acts with
+`click`/`type`/`key`, and reads again. It applies the persona before the first
+navigation through the same helper the launcher uses, never enables the console
+domain (the CDP tell a stock Playwright attach leaves), and reports a block with
+its vendor instead of retrying it.
+
 ### M5 — Persona drift and reuse
 
 A persona is a *device identity over time*: the same name must keep reporting the
@@ -124,7 +131,7 @@ Three shapes were considered for "connect an AI for a brainstorm with agents":
 | --- | --- |
 | Stdio MCP server | Rejected. It is a process to keep running and a protocol to keep compatible, for actions that are already one shell command each. |
 | Hosted API | Rejected. Personas must match *this* browser and *this* egress; a hosted generator cannot see either, and uploading a fingerprint is the opposite of the product. |
-| **Skill + stateless commands** | **Chosen.** A markdown skill states the loop and the rules; `fps brief`, `fps validate --json`, `fps verify --json` and the scored audit supply the observation. Nothing runs between calls, and a human can reproduce every result by hand. |
+| **Skill + stateless commands** | **Chosen.** A markdown skill states the loop and the rules; `fps brief`, `fps validate --json`, `fps verify --json`, `fps browse` and the scored audit supply the observation. Nothing runs between calls, and a human can reproduce every result by hand. |
 
 `skill/facet/SKILL.md` is the skill. The loop it describes:
 
