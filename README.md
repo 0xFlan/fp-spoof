@@ -636,7 +636,9 @@ without, and scores four groups:
 - **canvas** -- a repeated read must agree, a cleared canvas must stay
   transparent, a 2x2 solid draw must keep the engine's own pixels, and a content
   draw must actually carry the persona's canvas seed;
-- **audio** -- the same graph rendered twice must sum identically, and silence
+- **audio** -- the same graph rendered twice must sum identically, a rendered
+  graph must carry the persona's audio seed, `getChannelData` must keep
+  returning the same array and `copyFromChannel` must agree with it, and silence
   must render exact zeros;
 - **realm** -- a same-origin iframe and a worker must report the page's
   `userAgent`, `platform`, `languages`, `hardwareConcurrency`, `deviceMemory`,

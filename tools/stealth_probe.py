@@ -195,13 +195,25 @@ PROBE_JS = r"""
     const data = buffer.getChannelData(0);
     let sum = 0;
     for (let i = 0; i < data.length; i++) sum += Math.abs(data[i]);
-    return { sum: sum, length: data.length };
+    return { buffer: buffer, sum: sum, length: data.length };
   };
   try {
     const one = await renderGraph();
     const two = await renderGraph();
     audio.sum = one.sum;
     audio.repeatStable = one.sum === two.sum;
+    // getChannelData returns the same array on every call, and copyFromChannel
+    // reads the same underlying samples, so a coherent patch keeps both true.
+    const rendered = one.buffer.getChannelData(0);
+    audio.identityStable = rendered === one.buffer.getChannelData(0);
+    let sampleSum = 0;
+    for (let i = 0; i < rendered.length; i++) sampleSum += Math.abs(rendered[i]);
+    audio.sampleSum = sampleSum;
+    const copy = new Float32Array(rendered.length);
+    one.buffer.copyFromChannel(copy, 0);
+    let copySum = 0;
+    for (let i = 0; i < copy.length; i++) copySum += Math.abs(copy[i]);
+    audio.copyMatches = Math.abs(copySum - sampleSum) <= 1e-6 * Math.max(1, sampleSum);
     const silentCtx = new OfflineAudioContext(1, 2048, 44100);
     const silentOsc = silentCtx.createOscillator();
     silentOsc.frequency.value = 0;
@@ -398,6 +410,16 @@ def _compare(stock: Dict[str, Any], patched: Dict[str, Any]) -> List[Dict[str, A
     stock_audio = stock.get("audio") or {}
     patched_audio = patched.get("audio") or {}
     rows.append(_trap("audio.repeat_render_stable", "audio", "repeatStable",
+                      stock_audio, patched_audio))
+    if "sum" in stock_audio and "sum" in patched_audio:
+        delta = abs(float(patched_audio["sum"]) - float(stock_audio["sum"]))
+        rows.append(_row("audio.rendered_is_noised", "audio", "differs from stock",
+                         "delta %.2e" % delta, delta > 1e-6, kind="behaviour",
+                         note="the rendered graph must carry the persona's audio seed; "
+                              "a delta of 0 means the noise never reached the buffer"))
+    rows.append(_trap("audio.getChannelData_identity", "audio", "identityStable",
+                      stock_audio, patched_audio))
+    rows.append(_trap("audio.copyFromChannel_agrees", "audio", "copyMatches",
                       stock_audio, patched_audio))
     rows.append(_trap("audio.silence_is_silent", "audio", "silenceZeros",
                       stock_audio, patched_audio))

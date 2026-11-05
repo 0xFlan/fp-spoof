@@ -32,6 +32,14 @@
   sat outside the page wrapper's scope, and silently disabled the noise through
   its `catch`, was caught.
 
+- The audio seed now reaches rendered audio. It only ever perturbed
+  `AnalyserNode` data, so an `OfflineAudioContext` graph summed through
+  `AudioBuffer.getChannelData` was still the host's -- the one audio value a
+  fingerprint reads. The channel data is now seeded per buffer and channel, once
+  per buffer so a repeated `getChannelData` returns identical samples instead of
+  drifting, and an all-zero buffer keeps its exact zeros. The audit fails when a
+  rendered graph matches the stock browser, so this cannot silently regress.
+
 - A same-origin iframe and a worker now report the page's persona. The audit
   compares `userAgent`, `platform`, `languages`, `hardwareConcurrency`,
   `deviceMemory`, `webdriver` and the client hints in both realms against the

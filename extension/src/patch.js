@@ -925,6 +925,36 @@ if (random() < 0.3) array[i] = (array[i] + (random() < 0.5 ? 1 : -1) + 256) % 25
 };
 });
 });
+if (globalThis.AudioBuffer) {
+// Rendered audio is the channel a fingerprint actually reads: an
+// OfflineAudioContext graph summed through getChannelData. The analyser noise
+// above never reached it, so the rendered graph stayed the real one. The noise
+// is applied once per buffer and channel -- getChannelData returns the same
+// array on every call, so re-noising a repeat read would drift -- and a
+// silent buffer keeps its exact zeros, which detectors check for.
+var noisedBuffers = new WeakMap();
+wrapMethod(AudioBuffer.prototype, 'getChannelData', function (original) {
+return function getChannelData() {
+var data = original.apply(this, arguments);
+try {
+var channel = arguments[0] === undefined ? 0 : Number(arguments[0]) || 0;
+var marks = noisedBuffers.get(this);
+if (marks && marks[channel] === data) return data;
+if (!marks) { marks = {}; noisedBuffers.set(this, marks); }
+var silent = true;
+for (var z = 0; z < data.length; z++) { if (data[z] !== 0) { silent = false; break; } }
+if (!silent) {
+var random = mulberry32((audioSeed ^ data.length ^ (channel * 0x9E3779B9)) >>> 0);
+for (var i = 0; i < data.length; i++) {
+data[i] = data[i] + (random() - 0.5) * 1e-5;
+}
+}
+marks[channel] = data;
+} catch (e) { /* ignore */ }
+return data;
+};
+});
+}
 installWorkerShim(persona, hide);
 }
 globalThis.__FPS_APPLY__ = applyPersona;
