@@ -539,4 +539,4 @@ if (nested) return nested[1].trim();
 const inside = /\(([^)]*)\)/.exec(persona.webglRenderer);
 return inside ? inside[1].split(',').slice(-1)[0].trim() : persona.webglRenderer;
 }
-export const IP_NOTE = 'not spoofable \u2014 needs a proxy or VPN';
+export const IP_NOTE = 'follows the route \u2014 set a proxy or System / VPN';

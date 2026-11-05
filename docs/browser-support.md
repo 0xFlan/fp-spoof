@@ -10,14 +10,23 @@ Facet ships a Chromium MV3 extension and a CDP launcher.
 | Microsoft Edge | yes | yes | Microsoft Edge Add-ons | Chromium-compatible; not installed on this machine |
 | Brave | yes | yes | Chrome Web Store | Brave 156.1.98.60 on macOS: extension **30/30**, launcher **31/31** |
 | Chromium | yes | yes | unpacked / enterprise | Chromium-compatible |
-| Firefox | no | no | none | Different WebExtensions APIs and manifest shape; not supported in 0.4.x |
-| Safari | no | no | none | Requires a separate Safari Web Extension conversion and signing; not supported in 0.4.x |
+| Firefox | — | — | — | Personas carry Firefox values; the extension APIs are Chromium's |
+| Safari | — | — | — | Personas carry Safari values; a Safari Web Extension is its own project |
 
 The extension uses Chromium APIs (`chrome.*`, MV3 service worker,
 `declarativeNetRequest`, `proxy`, `privacy`, `webRequest`, and MAIN-world
-content scripts). Brave and Edge implement that Chromium surface. Firefox does
-not implement the same manifest and proxy APIs; Safari uses a different
-extension project and signing model.
+content scripts). Brave and Edge implement that Chromium surface. Firefox's
+WebExtensions have a different manifest and proxy API; Safari packages an
+extension in its own project with its own signing model.
+
+## Firefox and Safari persona data
+
+Personas exist for Firefox and Safari devices, and `fps list`, `fps show`,
+`fps validate`, `fps diff` and the workspace tools treat them like any other.
+Applying one to a page happens in Chromium, where the extension runs: it uses
+`chrome.*`, MV3 and the `proxy` API. A Firefox build changes the manifest and
+the proxy calls, and a Safari build is a separate Xcode project that needs
+signing before it loads.
 
 ## Using Brave or Edge with the launcher
 

@@ -333,9 +333,10 @@ far from it are flagged below rather than saved quietly.
 <section class="card" id="network">
 <h2>Network</h2>
 <p class="note">
-An extension cannot change your egress IP, but it can route through a proxy you
-own. Point it at one here and save; the service worker applies it. Local/private
-host candidates are filtered. With a proxy, non-proxied UDP is also blocked.
+Your egress IP is whichever route Chrome takes. Point the persona at a proxy you
+own here and save; the service worker applies it. Or choose System / VPN and
+Chrome follows the route your operating system uses, an OS tunnel included.
+Local/private host candidates are filtered. With a proxy, non-proxied UDP is also blocked.
 STUN can still reveal a public address. With no proxy, the IP row reports the
 detected value unchanged.
 </p>
@@ -405,7 +406,7 @@ detected value unchanged.
 <button id="proxy-clear" type="button" class="secondary">System / VPN</button>
 </div>
 <dl class="readouts">
-<dt>egress IP</dt><dd id="ro-ip">not spoofable — needs a proxy or VPN</dd>
+<dt>egress IP</dt><dd id="ro-ip">follows the route — set a proxy or System / VPN</dd>
 <dt>proxy</dt><dd id="ro-proxy">none — the OS route decides egress</dd>
 <dt>bypass</dt><dd id="ro-bypass">—</dd>
 <dt>per-run</dt><dd><code id="ro-launch">fps launch NAME</code></dd>

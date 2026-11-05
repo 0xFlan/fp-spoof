@@ -297,10 +297,20 @@ def test_geo_mirror_matches_the_source_table():
     assert mirror["cities"] == source["cities"]
 
 
-def test_ip_is_shown_as_a_limit_not_a_setting():
+def test_ip_is_shown_as_a_route_not_a_setting():
+    """The public address belongs to the route, so no surface offers it as a field.
+
+    The wording is a capability statement -- the address follows whichever route
+    Chrome takes -- and the guarantee is that neither page invites you to type an
+    address, which is what the "not spoofable" phrasing used to stand for.
+    """
+    note = "follows the route"
+    schema = (EXTENSION / "src" / "schema.js").read_text()
+    assert "IP_NOTE" in schema and note in schema
     for relative in ("src/popup.html", "src/options.html"):
-        html = (EXTENSION / relative).read_text().lower()
-        assert "not spoofable" in html, relative
+        html = (EXTENSION / relative).read_text()
+        assert note in html, relative
+        assert 'id="ip"' not in html and 'name="ip"' not in html, relative
 
 
 def test_gui_council_and_persona_controls_are_wired():
