@@ -619,7 +619,9 @@ extension, applies the same persona through CDP and extension storage, and
 compares the top frame, same-origin and cross-origin
 frames, `about:blank`, `srcdoc`, a dedicated worker, and a shared worker. It
 reads the actual request headers on the wire, including `User-Agent`,
-`Sec-CH-UA`, platform, mobile, and `Accept-Language`. The worker header path
+`Sec-CH-UA`, platform, mobile, and `Accept-Language`. It reads the plugin array,
+its names and `pdfViewerEnabled` too, which are the content script's
+replacement rather than the engine's own list. The worker header path
 depends on the extension's DNR rules; a worker's request headers are the DNR
 rules' work, not the JavaScript patch's.
 

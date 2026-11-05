@@ -4,7 +4,9 @@ The ordinary ``fps verify`` probe reads the top frame only.  This probe loads
 the same patch through the CDP launcher and compares the top frame, same-origin
 and cross-origin frames, ``about:blank``/``srcdoc`` frames, a dedicated worker,
 a shared worker, and a module worker.  It also reads the request headers the
-browser actually sent, so a JS-only match cannot hide a header mismatch.
+browser actually sent, so a JS-only match cannot hide a header mismatch, and
+the plugin family with the ``pdfViewerEnabled`` flag, which FP-Inconsistent
+(ACM IMC 2025) found among the most discriminative attributes.
 
 Workers cannot receive content scripts.  ``patch.js`` therefore wraps the
 page's ``Worker`` and ``SharedWorker`` constructors and starts a small bootstrap
@@ -151,6 +153,11 @@ async function (label) {
     canvasHash: canvasHash,
     audioSupported: audioSupported,
     audioHash: audioHash,
+    pluginCount: (navigator.plugins || []).length,
+    pluginNames: Array.prototype.map.call(navigator.plugins || [], function (item) {
+      return item.name;
+    }).join(','),
+    pdfViewerEnabled: !!navigator.pdfViewerEnabled,
     earlyUa: typeof window.__EARLY_UA__ === 'string' ? window.__EARLY_UA__ : null,
     headers: wire
   };
@@ -332,6 +339,11 @@ async function observeWorker(label) {
     canvasHash: canvasHash,
     audioSupported: false,
     audioHash: null,
+    // A worker has no plugin array, so these stay unmeasured there and the
+    // comparison skips them rather than reporting a false mismatch.
+    pluginCount: null,
+    pluginNames: null,
+    pdfViewerEnabled: null,
     earlyUa: self.__EARLY_WORKER_UA__ || null,
     headers: wire
   };
@@ -494,6 +506,9 @@ def expected_values(persona: Dict[str, Any]) -> Dict[str, Any]:
         "deviceMemory": persona.get("deviceMemory"),
         "languages": ",".join(persona.get("languagesZ") or []),
         "maxTouchPoints": persona.get("maxTouchPoints") or 0,
+        "pluginCount": len(persona.get("plugins") or []),
+        "pluginNames": list(persona.get("plugins") or []),
+        "pdfViewerEnabled": bool(persona.get("plugins")),
         "webdriver": False,
         "uadPlatform": platform_name,
         "uadMobile": bool(uad.get("mobile")),
@@ -575,6 +590,26 @@ def _context_rows(name: str, context: Dict[str, Any], expected: Dict[str, Any]) 
         want = expected.get("datePrefix" if field == "dateString" else "timePrefix")
         rows.append({"context": name, "field": field, "expected": want + ("..." if field == "dateString" else "..."), "observed": value,
                      "ok": value.startswith(want)})
+
+    if context.get("pluginCount") is not None:
+        # The plugin family is the content script's replacement, not the
+        # engine's reading, so a page that reads it must see the persona's
+        # list. FP-Inconsistent (ACM IMC 2025) found plugin count and PDF
+        # viewer support discriminative for exactly this reason.
+        rows.append({"context": name, "field": "pluginCount",
+                     "expected": expected.get("pluginCount"),
+                     "observed": context.get("pluginCount"),
+                     "ok": _same_value(expected.get("pluginCount"), context.get("pluginCount"))})
+        observed_names = str(context.get("pluginNames") or "")
+        wanted_names = expected.get("pluginNames") or []
+        rows.append({"context": name, "field": "pluginNames",
+                     "expected": ", ".join(wanted_names), "observed": observed_names,
+                     "ok": all(item in observed_names for item in wanted_names)})
+        rows.append({"context": name, "field": "pdfViewerEnabled",
+                     "expected": expected.get("pdfViewerEnabled"),
+                     "observed": context.get("pdfViewerEnabled"),
+                     "ok": _same_value(expected.get("pdfViewerEnabled"),
+                                       context.get("pdfViewerEnabled"))})
 
     brands = context.get("uadBrands") or ""
     brand_ok = all(brand in brands for brand in expected.get("uadBrands") or [])

@@ -2,6 +2,15 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- The cross-context probe reads the plugin family and `pdfViewerEnabled` in
+  every document context, alongside the request headers and the `navigator`
+  facts it already compared. FP-Inconsistent (ACM IMC 2025) found plugin count,
+  PDF viewer support, logical core count, the screen frame and touch support
+  among the attributes that separate a coherent fingerprint from a patched one;
+  core count, touch points and `screen.avail*` were already compared in every
+  context, so the plugin array was the gap. A worker has no plugin array, and
+  the comparison says so instead of reporting a mismatch.
+
 - The persona patch no longer leaves a detectable descriptor shape. Patched
   natives are tracked in a `WeakMap` instead of carrying a `__fpsOriginal__` own
   property, which tripped CreepJS's `failed own property names`,

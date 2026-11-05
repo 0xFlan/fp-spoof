@@ -15,17 +15,71 @@ from pathlib import Path
 
 import pytest
 
+from launcher import cross_context
 from launcher.launch import chrome_path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "launcher" / "cross_context.py"
 
-pytestmark = pytest.mark.skipif(
+LIVE = pytest.mark.skipif(
     chrome_path() is None or not (ROOT / "extension" / "manifest.json").exists(),
     reason="needs Chrome and the unpacked extension",
 )
 
+PERSONA = {
+    "timezone": "UTC",
+    "platform": "windows",
+    "languagesZ": ["en-US", "en"],
+    "maxTouchPoints": 0,
+    "plugins": ["PDF Viewer", "Chrome PDF Viewer"],
+    "userAgentData": {"brands": []},
+}
 
+
+def test_the_plugin_family_is_compared_where_a_page_can_read_it():
+    expected = cross_context.expected_values(PERSONA)
+    page = {
+        "label": "top",
+        "pluginCount": 2,
+        "pluginNames": "PDF Viewer,Chrome PDF Viewer",
+        "pdfViewerEnabled": True,
+        "headers": {},
+    }
+    rows = {row["field"]: row for row in cross_context._context_rows("top", page, expected)}
+    assert rows["pluginCount"]["ok"] and rows["pluginNames"]["ok"]
+    assert rows["pdfViewerEnabled"]["ok"]
+
+
+def test_a_page_that_reports_the_wrong_plugin_family_fails_the_row():
+    expected = cross_context.expected_values(PERSONA)
+    page = {
+        "label": "top",
+        "pluginCount": 0,
+        "pluginNames": "",
+        "pdfViewerEnabled": False,
+        "headers": {},
+    }
+    rows = {row["field"]: row for row in cross_context._context_rows("top", page, expected)}
+    assert not rows["pluginCount"]["ok"]
+    assert not rows["pluginNames"]["ok"]
+    assert not rows["pdfViewerEnabled"]["ok"]
+
+
+def test_a_worker_without_a_plugin_array_is_not_reported_as_a_mismatch():
+    expected = cross_context.expected_values(PERSONA)
+    worker = {
+        "label": "worker",
+        "pluginCount": None,
+        "pluginNames": None,
+        "pdfViewerEnabled": None,
+        "headers": {},
+    }
+    fields = {row["field"] for row in cross_context._context_rows("worker", worker, expected)}
+    assert "pluginCount" not in fields
+    assert "pdfViewerEnabled" not in fields
+
+
+@LIVE
 def test_cross_context_identity_has_no_mismatches():
     result = subprocess.run(
         [sys.executable, "-m", "launcher.cross_context"],
@@ -40,3 +94,4 @@ def test_cross_context_identity_has_no_mismatches():
     assert "0 mismatches" in result.stdout, output
     assert "worker" in result.stdout and "shared" in result.stdout, output
     assert "header:sec-ch-ua-platform" in result.stdout, output
+    assert "pluginCount" in result.stdout, output
