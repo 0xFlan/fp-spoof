@@ -170,6 +170,15 @@ PROBE_JS = r"""
     sctx.fillStyle = '#abcdef';
     sctx.fillRect(0, 0, 2, 2);
     canvas.lowEntropy = Array.from(sctx.getImageData(0, 0, 2, 2).data).join(',');
+
+    const pair = document.createElement('canvas');
+    pair.width = 2; pair.height = 2;
+    const pctx = pair.getContext('2d');
+    pctx.fillStyle = '#ffffff';
+    pctx.fillRect(0, 0, 2, 2);
+    pctx.fillStyle = '#000000';
+    pctx.fillRect(0, 0, 1, 1);
+    canvas.lowEntropyPair = Array.from(pctx.getImageData(0, 0, 2, 2).data).join(',');
   } catch (e) {
     canvas.error = String(e);
   }
@@ -394,6 +403,11 @@ def _compare(stock: Dict[str, Any], patched: Dict[str, Any]) -> List[Dict[str, A
                          stock_canvas["lowEntropy"], patched_canvas["lowEntropy"],
                          stock_canvas["lowEntropy"] == patched_canvas["lowEntropy"],
                          note="a 2x2 solid draw must keep the engine's own pixels"))
+    if "lowEntropyPair" in stock_canvas and "lowEntropyPair" in patched_canvas:
+        rows.append(_row("canvas.low_entropy_two_colours", "canvas",
+                         stock_canvas["lowEntropyPair"], patched_canvas["lowEntropyPair"],
+                         stock_canvas["lowEntropyPair"] == patched_canvas["lowEntropyPair"],
+                         note="a two-colour 2x2 draw carries no entropy to protect"))
     if "pixelSum" in stock_canvas and "pixelSum" in patched_canvas:
         delta = abs(float(patched_canvas["pixelSum"]) - float(stock_canvas["pixelSum"]))
         rows.append(_row("canvas.content_is_noised", "canvas", "differs from stock",

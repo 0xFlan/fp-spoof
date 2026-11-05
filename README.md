@@ -634,8 +634,8 @@ without, and scores four groups:
 - **shape** -- own keys, accessor placement, function name, arity and
   constructibility for every patched member;
 - **canvas** -- a repeated read must agree, a cleared canvas must stay
-  transparent, a 2x2 solid draw must keep the engine's own pixels, and a content
-  draw must actually carry the persona's canvas seed;
+  transparent, a 2x2 solid draw and a 2x2 two-colour draw must keep the engine's
+  own pixels, and a content draw must actually carry the persona's canvas seed;
 - **audio** -- the same graph rendered twice must sum identically, a rendered
   graph must carry the persona's audio seed, `getChannelData` must keep
   returning the same array and `copyFromChannel` must agree with it, and silence

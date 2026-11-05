@@ -27,7 +27,10 @@
   (saying so out loud on a machine with no browser). Canvas noise now skips a
   uniform image: detectors require a cleared canvas to come back transparent and
   a solid 2x2 draw to keep the engine's own pixels, so perturbing those was
-  itself the tell (`canvas masking detected`). A content draw is still noised,
+  itself the tell (`canvas masking detected`). The rule is palette-based, not
+  single-colour: any draw with four or fewer colours is left alone, because a
+  detector whitelist compares a two- or three-colour 2x2 render, and that render
+  carries no entropy worth faking. A content draw is still noised,
   and the audit fails when it is not -- which is how a uniform-image helper that
   sat outside the page wrapper's scope, and silently disabled the noise through
   its `catch`, was caught.
