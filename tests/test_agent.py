@@ -2,15 +2,31 @@
 
 from __future__ import annotations
 
+import json
+import os
+import random
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
-from fpr.agent import DEFAULT_AGENT, AgentError, Fetcher, RobotsRules
+from fpr.agent import (
+    DEFAULT_AGENT,
+    AgentError,
+    Fetcher,
+    RobotsRules,
+    accept_language,
+    browser_headers,
+    looks_blocked,
+)
+from fpr.fingerprint import gen
+from launcher.launch import chrome_path
+from models import store
+from tools.socks5_listener import Socks5Listener
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -205,3 +221,221 @@ def test_non_http_urls_are_refused_without_a_request():
         fetcher.fetch("file:///etc/passwd")
     with pytest.raises(AgentError):
         fetcher.fetch("not-a-url")
+
+
+# --------------------------------------------------------------------------
+# persona-shaped requests
+# --------------------------------------------------------------------------
+
+class _ProxyRecorder(BaseHTTPRequestHandler):
+    """An HTTP proxy that records the absolute URL it was asked to fetch."""
+
+    seen = []
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        type(self).seen.append({"line": self.requestline,
+                                "ua": self.headers.get("User-Agent")})
+        body = b"<html>through the proxy</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture()
+def proxy_site():
+    handler = type("Proxy", (_ProxyRecorder,), {"seen": []})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1], handler
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_accept_language_descends_like_chrome():
+    assert accept_language(["de-DE", "de", "en"]) == "de-DE,de;q=0.9,en;q=0.8"
+    assert accept_language([]) == "en-US,en;q=0.9"
+
+
+def test_persona_headers_describe_the_persona():
+    persona = gen(random.Random(7), "chrome", "windows")
+    headers = browser_headers(persona)
+    assert headers["User-Agent"] == persona["ua"]
+    assert headers["Accept-Language"].startswith(persona["languagesZ"][0])
+    assert headers["sec-ch-ua"].startswith('"')
+    assert "Chromium" in headers["sec-ch-ua"]
+    assert headers["sec-ch-ua-platform"] == '"Windows"'
+    assert headers["sec-ch-ua-mobile"] == "?0"
+    # Chrome sends no client hints over plain HTTP.
+    assert "sec-ch-ua" not in browser_headers(persona, secure=False)
+
+
+def test_a_safari_persona_sends_no_client_hints():
+    persona = gen(random.Random(7), "safari", "mac")
+    assert "sec-ch-ua" not in browser_headers(persona)
+
+
+def test_persona_mode_puts_the_persona_on_the_wire(site):
+    base, handler = site
+    handler.routes["/hello"] = {"body": "hi"}
+    persona = gen(random.Random(11), "chrome", "windows")
+    fetcher, _ = _fetcher(delay=0.0, persona=persona)
+    result = fetcher.fetch(base + "/hello")
+    assert result["ok"] is True
+    headers = [hit[1] for hit in handler.hits if hit[0] == "/hello"][0]
+    assert headers["User-Agent"] == persona["ua"]
+    assert headers["Accept-Language"].startswith(persona["languagesZ"][0])
+    # 127.0.0.1 is plain HTTP, so a browser sends no client hints here either.
+    assert headers.get("sec-ch-ua") is None
+    assert result["identity"]["persona"] == persona.get("name")
+
+
+def test_a_persona_proxy_carries_the_request(proxy_site, site):
+    proxy_port, recorder = proxy_site
+    base, origin = site
+    persona = gen(random.Random(13), "chrome", "windows")
+    persona["proxy"] = {"mode": "fixed_servers", "scheme": "http",
+                        "host": "127.0.0.1", "port": proxy_port}
+    fetcher, _ = _fetcher(delay=0.0, persona=persona)
+    result = fetcher.fetch(base + "/through-the-proxy")
+    assert result["ok"] is True
+    assert result["identity"]["proxy"].startswith("http://127.0.0.1:")
+    assert recorder.seen, "the proxy received nothing"
+    assert recorder.seen[-1]["line"].startswith("GET http://")
+    assert "/through-the-proxy" in recorder.seen[-1]["line"]
+    assert recorder.seen[-1]["ua"] == persona["ua"]
+    # The origin itself was never contacted: the route really moved.
+    assert [hit[0] for hit in origin.hits] == []
+
+
+def test_a_socks5_persona_reaches_the_origin(site):
+    base, handler = site
+    handler.routes["/hello"] = {"body": "hi"}
+    parts = urlsplit(base)
+    persona = gen(random.Random(23), "chrome", "windows")
+    with Socks5Listener((parts.hostname, parts.port)) as listener:
+        persona["proxy"] = {"mode": "fixed_servers", "scheme": "socks5",
+                            "host": "127.0.0.1", "port": listener.port}
+        fetcher, _ = _fetcher(delay=0.0, persona=persona)
+        result = fetcher.fetch(base + "/hello")
+    assert result["ok"] is True, result["reason"]
+    assert result["text"] == "hi"
+    assert [entry["host"] for entry in listener.connections] == ["127.0.0.1"] * len(listener.connections)
+    headers = [hit[1] for hit in handler.hits if hit[0] == "/hello"][0]
+    assert headers["User-Agent"] == persona["ua"]
+
+
+def test_a_socks5_persona_authenticates_upstream(site):
+    base, handler = site
+    handler.routes["/hello"] = {"body": "hi"}
+    parts = urlsplit(base)
+    persona = gen(random.Random(29), "chrome", "windows")
+    with Socks5Listener((parts.hostname, parts.port), username="alice",
+                        password="s3cret") as listener:
+        persona["proxy"] = {"mode": "fixed_servers", "scheme": "socks5",
+                            "host": "127.0.0.1", "port": listener.port,
+                            "username": "alice", "password": "s3cret"}
+        fetcher, _ = _fetcher(delay=0.0, persona=persona)
+        result = fetcher.fetch(base + "/hello")
+    assert result["ok"] is True, result["reason"]
+    assert any(entry["auth"] and entry["auth"]["ok"] for entry in listener.connections)
+
+
+def test_a_refused_socks_route_is_reported_not_retried(site):
+    base, handler = site
+    handler.routes["/hello"] = {"body": "hi"}
+    parts = urlsplit(base)
+    persona = gen(random.Random(31), "chrome", "windows")
+    with Socks5Listener((parts.hostname, parts.port), username="alice",
+                        password="s3cret") as listener:
+        persona["proxy"] = {"mode": "fixed_servers", "scheme": "socks5",
+                            "host": "127.0.0.1", "port": listener.port}
+        fetcher, _ = _fetcher(delay=0.0, persona=persona)
+        result = fetcher.fetch(base + "/hello")
+    assert result["ok"] is False
+    assert result["attempts"] == 1
+    assert "proxy error" in result["reason"]
+
+
+def test_the_cli_sends_a_stored_persona(tmp_path, site, monkeypatch):
+    base, handler = site
+    handler.routes["/hello"] = {"body": "hi"}
+    persona = gen(random.Random(37), "edge", "linux")
+    home = tmp_path / "home"
+    store.close()
+    monkeypatch.setenv("FPSPOOF_HOME", str(home))
+    store.upsert(name="persona-under-test", browser="edge", platform="linux",
+                 persona=persona)
+    store.close()
+
+    env = dict(os.environ, FPSPOOF_HOME=str(home))
+    result = subprocess.run(
+        [sys.executable, "-m", "api.cli", "agent", "--persona", "persona-under-test",
+         "--no-cache", "--delay", "0", base + "/hello"],
+        cwd=str(REPO), env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    headers = [hit[1] for hit in handler.hits if hit[0] == "/hello"][0]
+    assert headers["User-Agent"] == persona["ua"]
+
+
+def test_an_unknown_persona_is_reported(tmp_path):
+    env = dict(os.environ, FPSPOOF_HOME=str(tmp_path / "home"))
+    result = subprocess.run(
+        [sys.executable, "-m", "api.cli", "agent", "--persona", "nope",
+         "--no-cache", "http://127.0.0.1:1/"],
+        cwd=str(REPO), env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 1
+    assert "no profile named" in result.stderr
+
+
+def test_render_refuses_to_start_without_a_persona():
+    result = subprocess.run(
+        [sys.executable, "-m", "api.cli", "agent", "--render", "--no-cache",
+         "https://example.com/"],
+        cwd=str(REPO), capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 2
+    assert "persona" in result.stderr.lower()
+
+
+def test_looks_blocked_is_public_and_quiet_on_a_normal_page():
+    assert looks_blocked("<html>Checking your browser before accessing</html>") is True
+    assert looks_blocked("<html><body>an ordinary article</body></html>") is False
+
+
+@pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser installed")
+def test_render_goes_through_the_persona_proxy(tmp_path, proxy_site, monkeypatch):
+    """`--render` must keep the persona's route, not just its headers."""
+    proxy_port, recorder = proxy_site
+    persona = gen(random.Random(43), "chrome", "windows")
+    home = tmp_path / "home"
+    store.close()
+    monkeypatch.setenv("FPSPOOF_HOME", str(home))
+    store.upsert(name="render-proxy", browser="chrome", platform="windows",
+                 persona=persona)
+    store.close()
+
+    env = dict(os.environ, FPSPOOF_HOME=str(home))
+    result = subprocess.run(
+        [sys.executable, "-m", "api.cli", "agent", "--render",
+         "--persona", "render-proxy",
+         "--proxy", "http://127.0.0.1:%d" % proxy_port,
+         "--ignore-robots", "--json", "http://render.fpspoof.test/index.html"],
+        cwd=str(REPO), env=env, capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    documents = [entry for entry in recorder.seen
+                 if "render.fpspoof.test" in entry["line"]]
+    assert documents, "the rendered navigation never reached the proxy: %r" % (recorder.seen,)
+    assert documents[0]["line"].startswith("GET http://")
+    assert documents[0]["ua"] == persona["ua"]

@@ -103,6 +103,29 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _busy_retry(action: Any) -> Any:
+    """Run ``action``, waiting out another process's write lock.
+
+    ``busy_timeout`` covers most of this inside SQLite itself. A few windows
+    still surface immediately: the exclusive lock a ``journal_mode`` change
+    needs, and the schema lock an ``executescript`` takes. Those are the cases
+    that used to make the second of two ``fps`` processes fail outright.
+    """
+    for attempt in range(_BUSY_RETRIES):
+        try:
+            return action()
+        except sqlite3.OperationalError as exc:
+            if attempt == _BUSY_RETRIES - 1 or not _is_busy(exc):
+                raise
+            time.sleep(_BUSY_BACKOFF * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
 def _connect() -> sqlite3.Connection:
     path = db_path()
     key = str(path)
@@ -115,41 +138,35 @@ def _connect() -> sqlite3.Connection:
             ensure_private_dir(path.parent)
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(key, check_same_thread=False)
+        conn = sqlite3.connect(key, check_same_thread=False,
+                               timeout=BUSY_TIMEOUT_MS / 1000.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        # Two `fps` processes may write the same pool. SQLite's default of no
-        # wait turns that into an immediate "database is locked" failure.
-        conn.execute("PRAGMA busy_timeout=%d" % BUSY_TIMEOUT_MS)
+        # Two `fps` processes may write the same pool. The wait has to be armed
+        # *before* the first statement, because switching the journal mode takes
+        # an exclusive lock: with the pragma in the old order, the second
+        # process got "database is locked" from the WAL switch itself, so the
+        # timeout it had just configured never applied to the failure.
+        _busy_retry(lambda: conn.execute("PRAGMA busy_timeout=%d" % BUSY_TIMEOUT_MS))
+        _busy_retry(lambda: conn.execute("PRAGMA journal_mode=WAL"))
+        _busy_retry(lambda: conn.execute("PRAGMA synchronous=NORMAL"))
         for suffix in ("", "-wal", "-shm"):
             ensure_private_file(Path(key + suffix))
         _connections[key] = conn
         return conn
 
 
-def _is_busy(exc: sqlite3.OperationalError) -> bool:
-    message = str(exc).lower()
-    return "locked" in message or "busy" in message
-
-
 def _write(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-    """Run one write and commit it, retrying while another writer holds the lock.
-
-    ``busy_timeout`` covers the normal case inside SQLite itself; the retry
-    catches the WAL checkpoint and schema-lock windows that still surface as an
-    immediate error.
-    """
-    for attempt in range(_BUSY_RETRIES):
+    """Run one write and commit it, retrying while another writer holds the lock."""
+    def attempt() -> sqlite3.Cursor:
         try:
             cursor = conn.execute(sql, params)
             conn.commit()
             return cursor
-        except sqlite3.OperationalError as exc:
-            if attempt == _BUSY_RETRIES - 1 or not _is_busy(exc):
-                raise
-            time.sleep(_BUSY_BACKOFF * (attempt + 1))
-    raise AssertionError("unreachable")
+        except sqlite3.OperationalError:
+            conn.rollback()
+            raise
+
+    return _busy_retry(attempt)
 
 
 def init_db() -> None:
@@ -159,8 +176,8 @@ def init_db() -> None:
         if key in _initialised:
             return
         conn = _connect()
-        conn.executescript(_SCHEMA)
-        conn.commit()
+        _busy_retry(lambda: conn.executescript(_SCHEMA))
+        _busy_retry(conn.commit)
         _initialised.add(key)
 
 

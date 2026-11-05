@@ -27,12 +27,36 @@ value: toStringReplacement, writable: true, configurable: true
 });
 } catch (e) { /* locked down page */ }
 }
+function hasOwn(object, name) {
+try { return Object.prototype.hasOwnProperty.call(object, name); } catch (e) { return false; }
+}
+// A native member is not a constructor: calling `new` on it throws. Blink's
+// WebIDL operations also carry an own `prototype`, and an accessor getter is
+// named `get <prop>`. A plain function expression has the opposite shape, which
+// is what `failed "prototype" in function` and a bare `function ()` toString
+// report. Copy the original's shape instead of guessing.
+function nativeShape(impl, name, arity, wantsPrototype) {
+var holder = { invoke() { return impl.apply(this, arguments); } };
+var shaped = holder.invoke;
+try { Object.defineProperty(shaped, 'name', { value: name, configurable: true }); } catch (e) { /* ignore */ }
+try { Object.defineProperty(shaped, 'length', { value: arity, configurable: true }); } catch (e) { /* ignore */ }
+if (wantsPrototype) {
+try {
+Object.defineProperty(shaped, 'prototype', { value: {}, writable: false, enumerable: false, configurable: false });
+} catch (e) { /* ignore */ }
+}
+return shaped;
+}
+function getterFor(name, value, original) {
+return hide(nativeShape(function () { return value; }, 'get ' + name, 0,
+original ? hasOwn(original, 'prototype') : false));
+}
 function patch(object, name, value) {
 if (!object) return;
-var getter = hide(function () { return value; });
+var getter = getterFor(name, value, null);
 try {
 Object.defineProperty(object, name, {
-get: getter, configurable: true, enumerable: true
+get: getter, configurable: true, enumerable: false
 });
 } catch (e) { /* ignore */ }
 }
@@ -41,7 +65,7 @@ for (var i = 0; i < protos.length; i++) {
 var desc = null;
 try { desc = Object.getOwnPropertyDescriptor(protos[i], name); } catch (e) { desc = null; }
 if (desc) {
-var getter = hide(function () { return value; });
+var getter = getterFor(name, value, desc.get || null);
 try {
 Object.defineProperty(protos[i], name, {
 get: getter, configurable: true, enumerable: desc.enumerable
@@ -53,18 +77,51 @@ return true;
 patch(globalThis, name, value);
 return false;
 }
-var ORIGINAL = '__fpsOriginal__';
+// Wrapped functions are tracked in a WeakMap, never on the function. CreepJS's
+// `failed own property names` check requires a native method's own keys to be
+// exactly ['length','name']; a `fn.__fpsOriginal__` marker tripped three of its
+// tests at once.
+var originals = typeof WeakMap === 'function' ? new WeakMap() : null;
+function ownerOf(object, name) {
+var current = object;
+for (var depth = 0; current && depth < 8; depth++) {
+if (hasOwn(current, name)) return current;
+try { current = Object.getPrototypeOf(current); } catch (e) { return null; }
+}
+return null;
+}
 function wrapMethod(object, name, factory) {
-if (!object || typeof object[name] !== 'function') return;
-var current = object[name];
-var original = current[ORIGINAL] || current;
-var replacement = factory(original);
+// Wrap the prototype that actually owns the member. Defining an inherited one
+// on a subclass prototype (addEventListener on RTCPeerConnection.prototype)
+// leaves an own property that no stock browser has.
+var target = ownerOf(object, name);
+if (!target || typeof target[name] !== 'function') return;
+var current = target[name];
+var original = current;
+if (originals) {
+var previous = null;
+try { previous = originals.get(current); } catch (e) { previous = null; }
+if (previous) original = previous;
+}
+var built = factory(original);
+var replacement = hide(nativeShape(built, built.name || name, original.length,
+hasOwn(original, 'prototype')));
+if (originals) {
+try { originals.set(replacement, original); } catch (e) { /* ignore */ }
+}
+var desc = null;
+try { desc = Object.getOwnPropertyDescriptor(target, name); } catch (e) { desc = null; }
+// Reinstall with the original's own descriptor flags. Assigning through
+// `object[name] =` left whatever flags happened to be there and an own
+// property on the wrong object.
 try {
-Object.defineProperty(replacement, ORIGINAL, { value: original, configurable: true });
-} catch (e) { /* ignore */ }
-try {
-object[name] = hide(replacement);
-} catch (e) { /* ignore */ }
+Object.defineProperty(target, name, {
+value: replacement, writable: true, configurable: true,
+enumerable: desc ? desc.enumerable : false
+});
+} catch (e) {
+try { target[name] = replacement; } catch (ignore) { /* ignore */ }
+}
 }
 function mulberry32(seed) {
 var a = seed >>> 0;
@@ -292,12 +349,36 @@ Object.defineProperty(Function.prototype, 'toString', {
 value: toStringReplacement, writable: true, configurable: true
 });
 } catch (e) { /* locked down worker */ }
+function hasOwn(object, name) {
+try { return Object.prototype.hasOwnProperty.call(object, name); } catch (e) { return false; }
+}
+// A native member is not a constructor: calling `new` on it throws. Blink's
+// WebIDL operations also carry an own `prototype`, and an accessor getter is
+// named `get <prop>`. A plain function expression has the opposite shape, which
+// is what `failed "prototype" in function` and a bare `function ()` toString
+// report. Copy the original's shape instead of guessing.
+function nativeShape(impl, name, arity, wantsPrototype) {
+var holder = { invoke() { return impl.apply(this, arguments); } };
+var shaped = holder.invoke;
+try { Object.defineProperty(shaped, 'name', { value: name, configurable: true }); } catch (e) { /* ignore */ }
+try { Object.defineProperty(shaped, 'length', { value: arity, configurable: true }); } catch (e) { /* ignore */ }
+if (wantsPrototype) {
+try {
+Object.defineProperty(shaped, 'prototype', { value: {}, writable: false, enumerable: false, configurable: false });
+} catch (e) { /* ignore */ }
+}
+return shaped;
+}
+function getterFor(name, value, original) {
+return hide(nativeShape(function () { return value; }, 'get ' + name, 0,
+original ? hasOwn(original, 'prototype') : false));
+}
 function patch(object, name, value) {
 if (!object) return;
-var getter = hide(function () { return value; });
+var getter = getterFor(name, value, null);
 try {
 Object.defineProperty(object, name, {
-get: getter, configurable: true, enumerable: true
+get: getter, configurable: true, enumerable: false
 });
 } catch (e) { /* ignore */ }
 }
@@ -306,7 +387,7 @@ for (var i = 0; i < protos.length; i++) {
 var desc = null;
 try { desc = Object.getOwnPropertyDescriptor(protos[i], name); } catch (e) { desc = null; }
 if (desc) {
-var getter = hide(function () { return value; });
+var getter = getterFor(name, value, desc.get || null);
 try {
 Object.defineProperty(protos[i], name, {
 get: getter, configurable: true, enumerable: desc.enumerable
@@ -315,21 +396,57 @@ return true;
 } catch (e) { /* try next */ }
 }
 }
-patch(scope.navigator, name, value);
+// No prototype owns this property. An own accessor on the navigator instance
+// would itself be the tell, so publish it on the worker's navigator prototype:
+// the worker agreeing with the page matters more than hiding the value.
+try {
+if (scope.WorkerNavigator && scope.WorkerNavigator.prototype) {
+Object.defineProperty(scope.WorkerNavigator.prototype, name, {
+get: getterFor(name, value, null), configurable: true, enumerable: false
+});
+return true;
+}
+} catch (e) { /* ignore */ }
 return false;
 }
-var ORIGINAL = '__fpsOriginal__';
+var originals = typeof WeakMap === 'function' ? new WeakMap() : null;
+function ownerOf(object, name) {
+var current = object;
+for (var depth = 0; current && depth < 8; depth++) {
+if (hasOwn(current, name)) return current;
+try { current = Object.getPrototypeOf(current); } catch (e) { return null; }
+}
+return null;
+}
 function wrapMethod(object, name, factory) {
-if (!object || typeof object[name] !== 'function') return;
-var current = object[name];
-var original = current[ORIGINAL] || current;
-var replacement = factory(original);
+// Wrap the prototype that actually owns the member. Defining an inherited one
+// on a subclass prototype (addEventListener on RTCPeerConnection.prototype)
+// leaves an own property that no stock browser has.
+var target = ownerOf(object, name);
+if (!target || typeof target[name] !== 'function') return;
+var current = target[name];
+var original = current;
+if (originals) {
+var previous = null;
+try { previous = originals.get(current); } catch (e) { previous = null; }
+if (previous) original = previous;
+}
+var built = factory(original);
+var replacement = hide(nativeShape(built, built.name || name, original.length,
+hasOwn(original, 'prototype')));
+if (originals) {
+try { originals.set(replacement, original); } catch (e) { /* ignore */ }
+}
+var desc = null;
+try { desc = Object.getOwnPropertyDescriptor(target, name); } catch (e) { desc = null; }
 try {
-Object.defineProperty(replacement, ORIGINAL, { value: original, configurable: true });
-} catch (e) { /* ignore */ }
-try {
-object[name] = hide(replacement);
-} catch (e) { /* ignore */ }
+Object.defineProperty(target, name, {
+value: replacement, writable: true, configurable: true,
+enumerable: desc ? desc.enumerable : false
+});
+} catch (e) {
+try { target[name] = replacement; } catch (ignore) { /* ignore */ }
+}
 }
 var canvasSeed = (persona.canvasSeed | 0) || ((((persona.seed | 0) ^ 0x5BF03635) >>> 0)) || 1;
 function mulberry32(seed) {

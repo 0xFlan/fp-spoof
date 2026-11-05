@@ -2,6 +2,34 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- The persona patch no longer leaves a detectable descriptor shape. Patched
+  natives are tracked in a `WeakMap` instead of carrying a `__fpsOriginal__` own
+  property, which tripped CreepJS's `failed own property names`,
+  `failed descriptor keys` and `failed own keys names` checks at once. Wrapped
+  methods are reinstalled on the prototype that actually owns them, with the
+  original's descriptor flags and a native-shaped function (non-constructible,
+  correctly named and arity, no marker property), so wrapping
+  `addEventListener` no longer invents an own property on
+  `RTCPeerConnection.prototype`. A worker-side getter that no prototype owns is
+  published on the worker's navigator prototype instead of the navigator
+  instance, where an own descriptor is itself the tell.
+  `tools/stealth_probe.py` compares all of it against the same browser without
+  the persona, so a regression shows up as a shape difference rather than a
+  guess.
+
+- `fps agent --persona NAME` sends a stored persona's user agent, client hints,
+  language list and proxy route, so an automated client and the browser it
+  stands in for tell one story. `--render` loads the page in a real browser with
+  that persona applied, for sites that serve nothing without JavaScript;
+  `--proxy` overrides the route, `--wait` allows late content, and the JSON
+  report names the identity and route each request used.
+- `fps agent` speaks SOCKS5 itself, including an upstream username and password,
+  so a persona's authenticated proxy needs no sidecar relay. `gzip` and
+  `deflate` responses are decoded instead of arriving as unreadable bytes.
+- The persona store arms SQLite's busy wait *before* it switches the journal
+  mode. Two `fps` processes writing one pool used to fail with "database is
+  locked" from the WAL switch itself, before the timeout meant to absorb it.
+
 - `fps workspace import` now refreshes `extension/personas.json` and the
   document-start persona, with the workspace's active persona as the mirror's
   default, so an imported workspace reaches the popup without a separate

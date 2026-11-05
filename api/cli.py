@@ -802,14 +802,118 @@ def cmd_egress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any],
+                  proxy: Any, out_dir: Optional[Path],
+                  report: List[Dict[str, Any]]) -> int:
+    """Render each URL in a real browser carrying ``persona``.
+
+    Returns the command's exit status: 2 when the URL or the browser cannot be
+    used, 1 when a page was refused or blocked, 0 otherwise.
+    """
+    from fpr.agent import looks_blocked
+    from launcher.launch import LaunchError, render
+
+    failed = False
+    for index, url in enumerate(args.urls):
+        parts = urlsplit(url)
+        if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+            print("error: only absolute http(s) URLs can be rendered: %r" % url,
+                  file=sys.stderr)
+            return 2
+        path = parts.path or "/"
+        if parts.query:
+            path += "?" + parts.query
+        if fetcher.respect_robots:
+            rules = fetcher.robots_for(url)
+            if not rules.allows(path, fetcher.user_agent):
+                failed = True
+                report.append({
+                    "url": url, "status": "robots-disallowed", "ok": False,
+                    "blocked": False, "attempts": 0, "bytes": 0, "waited": 0.0,
+                    "reason": "robots.txt disallows %s for this client" % path,
+                    "notes": ["Nothing was fetched. --ignore-robots skips this check."],
+                })
+                if not args.json:
+                    print("       %s" % report[-1]["reason"])
+                continue
+        try:
+            rendered = render(
+                persona, url, headless=not args.headful, chrome=args.chrome,
+                proxy=proxy, wait=args.wait, timeout=args.timeout,
+            )
+        except LaunchError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+
+        html = str(rendered.get("html") or "")
+        status = rendered.get("status")
+        blocked = bool(html) and looks_blocked(html)
+        numeric = int(status) if isinstance(status, int) else None
+        ok = not blocked and (numeric is None or 200 <= numeric < 300)
+        notes: List[str] = []
+        if blocked:
+            notes.append("The browser reached a challenge page; it was reported, not solved.")
+        if len(rendered.get("html") or "") == 0:
+            notes.append("The page had no document markup after load.")
+        if out_dir is not None and html:
+            slug = "%02d-%s%s" % (index, parts.netloc.replace(":", "_"), ".html")
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                target = out_dir / slug
+                target.write_text(html, encoding="utf-8")
+                notes.append("saved %s" % target)
+            except OSError as exc:
+                print("error: cannot write %s: %s" % (out_dir / slug, exc), file=sys.stderr)
+                return 2
+        report.append({
+            "url": url,
+            "status": numeric,
+            "ok": ok,
+            "blocked": blocked,
+            "attempts": 1,
+            "bytes": len(html.encode("utf-8")),
+            "waited": 0.0,
+            "from_cache": False,
+            "revalidated": False,
+            "content_type": "text/html",
+            "title": rendered.get("title"),
+            "final_url": rendered.get("url"),
+            "identity": {
+                "persona": persona.get("name"),
+                "browser": persona.get("browser"),
+                "platform": persona.get("platform"),
+                "proxy": net.describe(proxy) if proxy else net.describe(persona.get("proxy")),
+            },
+            "reason": "the page reads like a challenge or block page" if blocked else None,
+            "notes": notes,
+        })
+        if not args.json:
+            print("%-6s %7.1f KB  %-8s  %s" % (
+                numeric if numeric is not None else "?",
+                report[-1]["bytes"] / 1024.0, "rendered", url))
+            if report[-1]["title"]:
+                print("       title: %s" % report[-1]["title"])
+            for note in notes:
+                print("       note: %s" % note)
+        if not ok:
+            failed = True
+    return 1 if failed else 0
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
     """Fetch URLs with an automated client.
 
-    This is the opposite half of a persona: the persona changes what a site is
-    told about the device, while this command changes how the client sends its
-    requests. It checks ``robots.txt``, spaces requests per host, honours
-    ``Retry-After``, revalidates with ETags, and stops at a challenge page.
+    Two identities are available. By default the client declares itself with a
+    contact URL, which is what a site can allow on its own terms. With
+    ``--persona NAME`` it sends the same user agent, client hints, language
+    list and proxy route the extension or the launcher would, and ``--render``
+    executes the page in a real browser carrying that persona for sites that
+    serve nothing without JavaScript.
+
+    Either way the request is shaped politely: ``robots.txt``, per-host
+    spacing, ``Retry-After``, and a stop at a challenge page.
     """
+    from fpr import net
     from fpr.agent import AgentError, Fetcher
 
     if args.delay < 0:
@@ -819,54 +923,86 @@ def cmd_agent(args: argparse.Namespace) -> int:
         print("error: --max-bytes must be at least 1", file=sys.stderr)
         return 2
 
+    persona = None
+    if args.persona:
+        row = store.get(args.persona)
+        if row is None:
+            print("error: no profile named %r" % args.persona, file=sys.stderr)
+            return 1
+        persona = dict(row.get("persona") or {})
+        persona.setdefault("name", row.get("name"))
+    if args.render and persona is None:
+        print("error: --render needs a persona; add --persona NAME", file=sys.stderr)
+        return 2
+
+    try:
+        proxy = net.parse(args.proxy)
+    except net.ProxyError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+
     home = Path(os.environ.get("FPSPOOF_HOME") or (Path.home() / ".fp-spoof")).expanduser()
     cache_dir = None if args.no_cache else Path(args.cache).expanduser() if args.cache else home / "agent-cache"
-    fetcher = Fetcher(
-        user_agent=args.user_agent,
-        delay=args.delay,
-        timeout=args.timeout,
-        max_bytes=args.max_bytes,
-        respect_robots=not args.ignore_robots,
-        cache_dir=cache_dir,
-    )
+    try:
+        fetcher = Fetcher(
+            user_agent=args.user_agent,
+            delay=args.delay,
+            timeout=args.timeout,
+            max_bytes=args.max_bytes,
+            respect_robots=not args.ignore_robots,
+            cache_dir=cache_dir,
+            persona=persona,
+            proxy=proxy,
+        )
+    except AgentError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
 
     out_dir = Path(args.out).expanduser() if args.out else None
     report: List[Dict[str, Any]] = []
-    failed = False
-    for index, url in enumerate(args.urls):
-        try:
-            result = fetcher.fetch(url)
-        except AgentError as exc:
-            print("error: %s" % exc, file=sys.stderr)
-            return 2
-        if not result["ok"]:
-            failed = True
-        if out_dir is not None and result["body"]:
-            parts = urlsplit(url)
-            slug = "%02d-%s%s" % (index, parts.netloc.replace(":", "_"),
-                                   Path(parts.path).suffix or ".html")
+    status = 0
+
+    if args.render:
+        status = _agent_render(args, fetcher, persona, proxy, out_dir, report)
+    else:
+        failed = False
+        for index, url in enumerate(args.urls):
+            before = fetcher.waited
             try:
-                out_dir.mkdir(parents=True, exist_ok=True)
-                target = out_dir / slug
-                target.write_bytes(result["body"])
-                result.setdefault("notes", []).append("saved %s" % target)
-            except OSError as exc:
-                print("error: cannot write %s: %s" % (out_dir / slug, exc), file=sys.stderr)
-                return 1
-        report.append({key: value for key, value in result.items()
-                       if key not in ("body", "text")})
-        if not args.json:
-            state = "cached" if result["from_cache"] else "fresh"
-            print("%-6s %7.1f KB  %-6s  %s" % (
-                result["status"], result["bytes"] / 1024.0, state, url))
-            if result["reason"]:
-                print("       reason: %s" % result["reason"])
-            for note in result["notes"]:
-                print("       note: %s" % note)
+                result = fetcher.fetch(url)
+            except AgentError as exc:
+                print("error: %s" % exc, file=sys.stderr)
+                return 2
+            result["waited"] = round(fetcher.waited - before, 3)
+            if not result["ok"]:
+                failed = True
+            if out_dir is not None and result["body"]:
+                parts = urlsplit(url)
+                slug = "%02d-%s%s" % (index, parts.netloc.replace(":", "_"),
+                                       Path(parts.path).suffix or ".html")
+                try:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    target = out_dir / slug
+                    target.write_bytes(result["body"])
+                    result.setdefault("notes", []).append("saved %s" % target)
+                except OSError as exc:
+                    print("error: cannot write %s: %s" % (out_dir / slug, exc), file=sys.stderr)
+                    return 1
+            report.append({key: value for key, value in result.items()
+                           if key not in ("body", "text")})
+            if not args.json:
+                state = "cached" if result["from_cache"] else "fresh"
+                print("%-6s %7.1f KB  %-6s  %s" % (
+                    result["status"], result["bytes"] / 1024.0, state, url))
+                if result["reason"]:
+                    print("       reason: %s" % result["reason"])
+                for note in result["notes"]:
+                    print("       note: %s" % note)
+        status = 1 if failed else 0
 
     if args.json:
         print(json.dumps(report, indent=2, default=str))
-    return 1 if failed else 0
+    return status
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
@@ -1095,6 +1231,18 @@ def build_parser() -> argparse.ArgumentParser:
     agent_cmd.add_argument("--ignore-robots", action="store_true",
                            help="skip robots.txt checks")
     agent_cmd.add_argument("--out", default=None, help="write fetched bodies to this directory")
+    agent_cmd.add_argument("--persona", default=None,
+                           help="send this persona's user agent, client hints, languages and proxy")
+    agent_cmd.add_argument("--render", action="store_true",
+                           help="execute each page in a real browser with --persona applied")
+    agent_cmd.add_argument("--headful", action="store_true",
+                           help="with --render, show the browser window")
+    agent_cmd.add_argument("--wait", type=float, default=0.0,
+                           help="with --render, seconds to wait after load for late content")
+    agent_cmd.add_argument("--chrome", default=None,
+                           help="with --render, browser binary (default: the installed one)")
+    agent_cmd.add_argument("--proxy", default=None,
+                           help="override the persona's route: scheme://[user:pass@]host:port")
     agent_cmd.add_argument("--json", action="store_true")
     agent_cmd.set_defaults(handler=cmd_agent)
 

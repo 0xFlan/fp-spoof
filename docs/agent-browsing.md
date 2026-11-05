@@ -10,7 +10,10 @@ browser user agent that claims to be a person.
 
 | Behaviour | Detail |
 | --- | --- |
-| Client identity | Sends `Facet-Agent/0.4 (+repository URL)`. `--user-agent` overrides it. |
+| Client identity | Sends `Facet-Agent/0.4 (+repository URL)`. `--user-agent` overrides it; `--persona NAME` sends a stored persona instead. |
+| Persona identity | With `--persona`, the request carries that persona's `User-Agent`, `Accept-Language`, `sec-ch-ua*` client hints (Chrome and Edge personas, HTTPS only, as a browser sends them), and its proxy route. |
+| Proxy route | `http`, `https`, and `socks5` proxies work, including SOCKS5 with a username and password; the credentials stay in this process. |
+| Rendered pages | `--render` loads the URL in a real browser with the persona applied, so pages that build themselves with JavaScript return their actual DOM. |
 | `robots.txt` | Fetched once per origin, cached for an hour, and obeyed before each request, including `Allow`/`Disallow` longest-match and `Crawl-delay`. |
 | Spacing | One request per host per `--delay` seconds, or the site's `Crawl-delay` if that is longer. |
 | Retry | `429`, `502`, `503`, `504` are retried up to three times, waiting the site's `Retry-After` when it sends one, otherwise an exponential backoff with jitter. A refusal (`401`, `403`, `407`) is never retried. |
@@ -25,6 +28,13 @@ fps agent https://example.com/page
 fps agent --delay 2 --json https://example.com/a https://example.com/b
 fps agent --out ./pages https://example.com/page
 fps agent --ignore-robots http://localhost:8000/   # skip the robots check
+
+# Send a stored persona: user agent, client hints, languages and its proxy.
+fps agent --persona chrome-windows-0000 https://example.com/page
+
+# A site that only answers a browser: run the page and keep the DOM.
+fps agent --persona chrome-windows-0000 --render --out ./pages https://example.com/app
+fps agent --persona chrome-mac-0000 --render --wait 2 --json https://example.com/app
 ```
 
 Each URL prints one line:
@@ -35,18 +45,72 @@ Each URL prints one line:
 ```
 
 The JSON form returns, per URL: `status`, `ok`, `blocked`, `reason`, `bytes`,
-`content_type`, `from_cache`, `revalidated`, `attempts`, `waited`, `notes`, and
-`text`.
+`content_type`, `from_cache`, `revalidated`, `attempts`, `waited`, `identity`,
+`notes`, and `text`. With `--render` it also carries `title` and `final_url`,
+and `bytes` counts the rendered HTML that `--out` writes.
+
+`identity` names the persona, browser, platform and proxy route the request
+actually used, so a refusal can be attributed to a route rather than guessed at.
 
 Exit status is `0` when every URL was fetched (from the network or a validated
 cache), `1` when any URL was refused or blocked, and `2` for a URL that is not
-`http(s)`.
+`http(s)`, an unknown persona, a proxy that cannot be used, or a `--render` run
+the browser could not complete.
+
+## Two identities
+
+A request can say who it is in two different ways, and they are not
+interchangeable.
+
+**The declared client** (the default) sends `Facet-Agent/0.4 (+repository URL)`.
+That is honest, and it is what a site can allow on its own terms: it appears in
+the access log under a name the operator can search for, and it links to a page
+that explains the behaviour.
+
+**A persona** (`--persona NAME`) sends the identity that `fps gen` stored: the
+same user agent, language list and client hints the extension or the launcher
+would send, over the same proxy route. This exists because an automated client
+is often refused for the shape of its request rather than for its behaviour — a
+header set that no browser produces is a cheap signal to filter on, and a
+persona's header set is a real one.
+
+The two layers still have to agree, and `--persona` is what makes them agree:
+use the same persona here that the launcher uses, and the request headers,
+JavaScript values and egress address belong to one device.
+
+## Rendered pages
+
+`--render` is the second half of the same idea. A plain request gets the
+server's HTML; a page that fetches its own data, or that will not serve content
+until a script has run, returns an empty shell to any HTTP client. `--render`
+starts the browser the launcher uses, applies the persona before the first
+navigation, waits for load (plus `--wait` seconds for late content), and returns
+`document.documentElement.outerHTML` together with the navigation status and
+title.
+
+`--render` needs `--persona`, because the point is that the browser carries the
+identity. It is slower than a plain fetch on purpose: one browser start per run,
+not per URL.
+
+## What still differs from a person
+
+These are the honest limits of the plain client, and they are why `--render`
+exists:
+
+- TLS and HTTP/2 fingerprints are whatever Python's `ssl` module negotiates. A
+  persona changes headers, not the ClientHello. The browser path changes the
+  ClientHello by being a browser.
+- `Connection: close` is sent, because each request is one connection.
+- A page that needs JavaScript to have content will look empty. Use `--render`.
+- A challenge page is reported, never solved. `fps agent` stops there, and the
+  answer to a `403` or a CAPTCHA is the site's API, an account, or permission —
+  not another identity.
 
 ## Why this is the useful part
 
 A site that is willing to serve an automated client will usually do so when the
-client behaves predictably: it identifies itself, respects `robots.txt`, spaces
-its requests, honours `Retry-After`, and asks for only what changed. Those are
-the failures that turn an allowed client into a rate-limited one. Nothing in
-this module changes what the site believes about the device; for that, use a
-persona with the extension or the launcher.
+client behaves predictably: it respects `robots.txt`, spaces its requests,
+honours `Retry-After`, and asks for only what changed. Those are the failures
+that turn an allowed client into a rate-limited one. `--persona` and `--render`
+cover the other half: a request whose shape matches the device it claims to be,
+and content that only exists after a browser has run the page.

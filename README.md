@@ -650,7 +650,7 @@ supported worker forms.
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
-| `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. `--persona NAME` sends a stored persona's headers and proxy route; `--render` runs the page in a real browser carrying that persona. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -880,6 +880,10 @@ filtered; a peer can still learn the public address through STUN.
   GUI-only client can be connected while nothing is reported. It also does not
   prove that a tunnel carries traffic. `fps egress` observes that, and its
   lookup goes to a third party that can log it.
+- **`fps agent --persona` matches the request, not the transport.** The plain
+  fetch is an HTTP client: it sends the persona's headers and route, but TLS,
+  HTTP/2 settings and connection reuse are its own. `--render` uses the
+  browser, so those come from Chrome.
 - **Font enumeration, `BatteryManager`, and `getBattery()` are not changed.**
 - **Date formatting and local date getters follow the persona.** That covers
   `Date.prototype.toString`, `toDateString`, `toTimeString`, `toLocale*`,

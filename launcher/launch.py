@@ -524,6 +524,61 @@ def launch(
 
 
 # --------------------------------------------------------------------------
+# rendered fetch
+# --------------------------------------------------------------------------
+
+RENDER_JS = r"""
+(() => {
+  const nav = (performance.getEntriesByType('navigation') || [])[0] || {};
+  const root = document.documentElement;
+  return {
+    url: location.href,
+    title: document.title || '',
+    status: typeof nav.responseStatus === 'number' ? nav.responseStatus : null,
+    readyState: document.readyState,
+    html: root ? root.outerHTML : ''
+  };
+})()
+"""
+
+
+def render(
+    persona: Dict[str, Any],
+    url: str,
+    headless: bool = True,
+    extension: Optional[str] = None,
+    chrome: Optional[str] = None,
+    proxy: Optional[Dict[str, Any]] = None,
+    tls: bool = False,
+    tls_fingerprint: Optional[str] = None,
+    wait: float = 0.0,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """Load ``url`` in a real browser with ``persona`` applied, and return the DOM.
+
+    A site that renders with JavaScript serves an HTTP client an empty shell.
+    This is the path that gets the content a person would see, because the page
+    runs in a browser whose headers, JavaScript values and route all belong to
+    one identity: the persona is applied before the first navigation, not after
+    the page has already asked who it is talking to.
+    """
+    session = launch(persona, url="about:blank", headless=headless, chrome=chrome,
+                     extension=extension,
+                     proxy=proxy if proxy is not None else persona.get("proxy"),
+                     tls=tls, tls_fingerprint=tls_fingerprint)
+    try:
+        session.goto(url, timeout=timeout)
+        if wait and wait > 0:
+            time.sleep(float(wait))
+        data = session.evaluate(RENDER_JS)
+    finally:
+        session.close()
+    if not isinstance(data, dict):
+        raise LaunchError("the page returned no render data")
+    return data
+
+
+# --------------------------------------------------------------------------
 # verification
 # --------------------------------------------------------------------------
 
