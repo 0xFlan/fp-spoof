@@ -1007,7 +1007,7 @@ a control ID disappears.
 
 Current output:
 
-- **30 persona and workflow areas** mapped;
+- **33 persona, workflow and hand-off areas** mapped;
 - **0 missing control IDs**;
 - **88 wired controls** in the advanced page.
 
