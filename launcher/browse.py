@@ -313,19 +313,59 @@ def _report_event(event: Dict[str, Any]) -> None:
     print(json.dumps(event, default=str), file=sys.stderr, flush=True)
 
 
+def _stale_state(name: str) -> Optional[Dict[str, Any]]:
+    """A session's record without requiring its browser to be alive."""
+    try:
+        state = json.loads(_state_path(name).read_text())
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0) -> Dict[str, Any]:
+    """Open a session's browser again after it died, on the same profile.
+
+    The profile directory is the same one, so what Chrome had already written to
+    it is there; writes it had not committed are lost, as they are for any
+    browser crash.  The tabs never come back, so it reopens the last URL the
+    session recorded.
+    The persona is the one the session stored -- the same values the keeper
+    applies -- so the reopened browser is the same identity, not a fresh one.
+    """
+    if _pid_alive(int(prior.get("pid") or 0)):
+        raise BrowseError("session %r still has a browser running (pid %s)"
+                          % (name, prior.get("pid")))
+    persona = dict(prior.get("persona_values") or {})
+    if not persona:
+        raise BrowseError("session %r recorded no persona to open with" % name)
+    proxy = persona.get("proxy")
+    if isinstance(proxy, dict) and proxy.get("authRequired"):
+        # Credentials are deliberately never written to a session record, so a
+        # proxied session cannot be reopened faithfully and is not faked.
+        raise BrowseError("the proxy for session %r needs credentials that are never "
+                          "written to the session record; run `fps browse open` again" % name)
+    persona.setdefault("name", prior.get("persona"))
+    _state_path(name).unlink(missing_ok=True)
+    return open_session(name, persona, headless=bool(prior.get("headless")),
+                        chrome=prior.get("chrome"),
+                        url=prior.get("last_url") or "about:blank", timeout=timeout)
+
+
 def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
               duration: float = 0.0, grace: float = 3.0) -> Dict[str, Any]:
-    """Replace keepers that die or stay wedged, leaving the browsers alone.
+    """Keep keepers alive, replacing them in place, and reopen dead browsers.
 
     `fps browse watch` waits for one clean reading; this is the loop that keeps
-    a session worth waiting for.  Only the keeper is replaced: the profile, the
-    tabs and whatever the pages hold stay where they are, so a session that lost
-    its keeper -- or has one that cannot apply while another process holds the
-    locale override -- comes back without a reload.
+    a session worth waiting for.  A keeper is replaced around the browser, so the
+    profile, the tabs and whatever the pages hold stay where they are.  When the
+    browser itself is gone there is nothing to replace it in, so the session is
+    opened again on its own profile and its last URL: the tabs died with the
+    browser, the cookies did not.
     """
     started = time.time()
     deadline = started + duration if duration > 0 else None
     watched = list(names) if names is not None else None
+    known: Dict[str, Dict[str, Any]] = {}
     events: List[Dict[str, Any]] = []
     gone: List[str] = []
     failing_since: Dict[str, Optional[float]] = {}
@@ -335,23 +375,57 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
     try:
         while True:
             targets = (list(watched) if watched is not None
-                       else [entry["session"] for entry in list_sessions()])
+                       else sorted(set(entry["session"] for entry in list_sessions())
+                                   | set(known)))
             if not targets:
                 break
             for name in targets:
+                # Read the record before `load_state`, which removes a dead
+                # session's file: a browser that dies while this runs has to be
+                # reopened from what it recorded, not from a missing file.
+                record = _stale_state(name)
                 try:
                     state = load_state(name)
                 except BrowseError as exc:
-                    # What died here is the browser, and no keeper brings that
-                    # back; stop claiming to supervise the session.
-                    event = {"at": _stamp(), "session": name, "action": "gone",
-                             "error": str(exc)}
+                    prior = known.get(name) or record
+                    if not (prior and prior.get("persona_values")):
+                        # No record to open anything from: nothing a supervisor
+                        # can do for this name.
+                        event = {"at": _stamp(), "session": name, "action": "gone",
+                                 "error": str(exc)}
+                        events.append(event)
+                        gone.append(name)
+                        _report_event(event)
+                        if watched is not None:
+                            watched = [other for other in watched if other != name]
+                        continue
+                    # `load_state` removed the dead session's file, so keep the
+                    # record here: a retry and the final report both need it.
+                    known[name] = prior
+                    now = time.time()
+                    if now < next_try.get(name, 0.0):
+                        continue
+                    try:
+                        result = reopen_session(name, prior)
+                    except BrowseError as reopen_error:
+                        result = {"ok": False, "error": str(reopen_error)}
+                    restarts[name] = restarts.get(name, 0) + 1
+                    next_try[name] = time.time() + max(
+                        interval, grace if result.get("ok")
+                        else min(60.0, grace * (2 ** restarts[name])))
+                    event = {"at": _stamp(), "session": name,
+                             "action": "reopen: browser was gone",
+                             "ok": bool(result.get("ok")), "pid": result.get("pid"),
+                             "restarts": restarts[name], "error": result.get("error")}
                     events.append(event)
-                    gone.append(name)
                     _report_event(event)
-                    if watched is not None:
-                        watched = [other for other in watched if other != name]
+                    if result.get("ok"):
+                        try:
+                            known[name] = load_state(name)
+                        except BrowseError:
+                            known.pop(name, None)
                     continue
+                known[name] = state
                 report = keeper_report(name, state)
                 healthy = (bool(report.get("running")) and bool(report.get("held"))
                            and not report.get("error"))
@@ -394,11 +468,16 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
         stopped = "signal"
 
     final: Dict[str, Dict[str, Any]] = {}
-    for name in (watched if watched is not None
-                 else [entry["session"] for entry in list_sessions()]):
+    final_names = (watched if watched is not None
+                   else sorted(set(entry["session"] for entry in list_sessions())
+                               | set(known)))
+    for name in final_names:
         try:
             state = load_state(name)
-        except BrowseError:
+        except BrowseError as exc:
+            # A session whose browser never came back is not healthy, whatever
+            # else it did.
+            final[name] = {"running": False, "held": False, "error": str(exc)}
             continue
         report = keeper_report(name, state)
         final[name] = {"running": bool(report.get("running")),

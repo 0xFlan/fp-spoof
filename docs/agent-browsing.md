@@ -138,7 +138,7 @@ fps browse wait --until free --timeout 120
 fps browse state           # sessions that are still running; exits 1 if a keeper is failing
 fps browse restart         # replace a dead or wedged keeper; browser and tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it cannot
-fps browse supervise --for 60  # replace keepers that die or wedge; browsers and tabs stay
+fps browse supervise --for 60  # replace keepers that die or wedge, reopen a dead browser
 fps browse close [--purge]
 ```
 

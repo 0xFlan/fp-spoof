@@ -713,7 +713,7 @@ fps browse back
 fps browse read
 fps browse restart         # new keeper for this session; the browser and its tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
-fps browse supervise       # replace keepers that die or stay wedged; the browsers are untouched
+fps browse supervise       # replace keepers that die or wedge, and reopen a dead browser
 fps browse close
 ```
 
@@ -737,7 +737,10 @@ names the session when a running keeper reports an error. `fps browse watch`
 blocks until that reading is clean, so a script starts work on a page that is the
 persona instead of sleeping and hoping, and `fps browse supervise` runs the same
 check as a loop: it replaces a keeper that died or stayed wedged, and touches
-nothing else in the session. Commands then attach
+nothing else in the session; when the browser itself has died it opens the
+session again on its own profile and its last URL -- the profile is the same one,
+so what Chrome had already written to it is still there, while the tabs are not
+restored. Commands then attach
 and act without applying a second copy, because Chrome allows one locale
 override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move

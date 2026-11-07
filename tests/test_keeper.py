@@ -304,6 +304,43 @@ def test_supervise_never_touches_a_healthy_session(home, monkeypatch):
     assert result["events"] == [] and result["ok"] is True
 
 
+def test_supervise_reopens_a_browser_that_died(home, monkeypatch):
+    browse._write_state("dead", {"pid": 999999, "port": 1, "headless": True,
+                                 "last_url": "https://example.com/inbox",
+                                 "persona": "safari-mac-0000",
+                                 "persona_values": {"ua": "Mozilla/5.0 (Macintosh) Safari",
+                                                    "tz": "America/Denver"}})
+    calls = []
+
+    def fake_reopen(name, prior, timeout=30.0):
+        calls.append((name, prior.get("last_url")))
+        browse._write_state(name, dict(prior, pid=os.getpid(), keeper_pid=os.getpid()))
+        _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
+                           "held": {"inner": [1600, 900]}, "error": None})
+        return {"ok": True, "session": name, "pid": os.getpid()}
+
+    monkeypatch.setattr(browse, "reopen_session", fake_reopen)
+    result = browse.supervise(["dead"], interval=0.05, duration=0.4)
+    assert calls == [("dead", "https://example.com/inbox")]
+    assert result["events"][0]["action"] == "reopen: browser was gone"
+    assert result["events"][0]["ok"] is True
+    assert result["ok"] is True and result["unhealthy"] == []
+
+
+def test_supervise_says_why_a_proxied_session_cannot_reopen(home):
+    """Proxy credentials are never in the record, so the reopen is refused, not faked."""
+    browse._write_state("px", {"pid": 999999, "port": 1, "headless": True,
+                               "last_url": "https://example.com",
+                               "persona_values": {"ua": "Mozilla/5.0 Safari",
+                                                  "proxy": {"server": "socks5://127.0.0.1:1080",
+                                                            "authRequired": True}}})
+    result = browse.supervise(["px"], interval=0.05, duration=0.4)
+    event = result["events"][0]
+    assert event["action"] == "reopen: browser was gone" and event["ok"] is False
+    assert "credentials" in event["error"]
+    assert result["ok"] is False and result["unhealthy"] == ["px"]
+
+
 def test_supervise_stops_watching_a_browser_that_is_gone(home):
     started = time.time()
     result = browse.supervise(["ghost"], interval=0.05, duration=3.0)

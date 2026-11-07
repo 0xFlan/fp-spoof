@@ -35,6 +35,13 @@
   wedged keeper gets `--grace` seconds to recover first, and a restart that does
   not come back clean backs off instead of retrying in a tight loop.
 
+- `fps browse supervise` also reopens a session whose browser died, on that
+  session's own profile and its last URL. The tabs are not restored, and the
+  profile is the same one rather than a copy, so whatever Chrome had already
+  written to it is still there while writes it never committed are lost with it.
+  A session whose proxy needed credentials is refused, not reopened blind,
+  because those credentials are never written to the record.
+
 - `fps browse watch` blocks until the session's keeper holds a clean reading, so
   a script starts work on a page that is the persona rather than one that
   happened to load in the gap before the keeper applied. It exits 1 with the

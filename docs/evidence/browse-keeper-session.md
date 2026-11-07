@@ -106,3 +106,54 @@ failed in 0.06s without waiting, because waiting does not bring a process back;
 and once the rival's socket closed, the same keeper applied on its next tick and
 the watch returned in 0.32s. A clean session is answered from its heartbeat in
 about 0.3s, so a script can gate its work on the exit status instead of a sleep.
+
+## Opening, supervising and reopening
+
+Same machine, persona and headless setup as the section above.
+
+### `open` hands over a session that is already the persona
+
+`open` used to return as soon as the keeper process existed. It now waits for the
+reading the keeper recorded, and the result carries that reading:
+
+```
+open: exit 0 in 1.04s | keeper held at return: {"ua": "...Version/18.0 Safari/605.1.15", "tz": "America/Denver", "screen": [1600, 900], "avail": [1600, 875], "inner": [1600, 900], "dpr": 1}
+open: exit 0 in 1.00s | browser pid 83983 | profile profile
+```
+
+### `supervise` replaces a keeper without touching the browser
+
+The keeper was killed 1.2s into a 6s run, with two tabs open and a page variable
+set:
+
+```
+event:   {"at": "2026-11-07T20:52:25Z", "session": "sup", "action": "restart: no keeper running", "ok": true, "pid": 82920, "restarts": 1, "error": null}
+summary: {"ok": true, "stopped": "finished", "seconds": 6.04, "restarts": {"sup": 1}, "unhealthy": [], "gone": []}
+tabs after: 2 | same ids: True | second tab alive: True
+page after: {"survived": 7, "inner": [1600, 900], "ua": "...0 Safari/605.1.15"}
+supervise over a healthy session: exit 0 in 1.3s | events=0 stderr=''
+```
+
+### `supervise` reopens a browser that died
+
+The browser was killed with SIGKILL after a navigation, with a cookie and a
+localStorage entry set three seconds earlier:
+
+```
+open: exit 0 in 1.00s | browser pid 83983 | profile profile
+navigate: exit 0 | last_url now https://example.com/?afterkill=1
+killed browser pid 83983
+event:   {"at": "2026-11-07T21:08:18Z", "session": "re", "action": "reopen: browser was gone", "ok": true, "pid": 84003, "restarts": 1, "error": null}
+summary: {"ok": true, "seconds": 8.02, "restarts": {"re": 1}, "unhealthy": [], "gone": []}
+reopened: browser pid 84003 (was 83983) | last_url https://example.com/?afterkill=1
+page after reopen: {"cookie": "", "storage": null, "inner": [1600, 900], "ua": "...0 Safari/605.1.15", "url": "https://example.com/?afterkill=1"}
+close: exit 0, no launcher.keeper processes left
+```
+
+The session comes back with its persona and its last URL. The cookie and the
+localStorage entry did not come back: they were set three seconds before the kill,
+Chrome had not written them to the profile, and a browser killed with SIGKILL does
+not flush. The profile directory is the same one, so what it had already committed
+is still there; writes it never committed are lost with it, exactly as they would
+be in any browser crash. The tabs are gone either way, which is why the reopen
+navigates to the last URL instead of restoring a window.
