@@ -14,6 +14,16 @@
   Chrome rejects a second locale override outright ("Another locale override is
   already in effect"). `fps browse close` stops the keeper.
 
+- The keeper holds the whole reading, not just the user agent. A session that
+  lost its metrics override kept its user-agent override, so a keeper comparing
+  user agents reported a page measuring the host window as healthy:
+  `Emulation.clearDeviceMetricsOverride` left `inner: [1600, 900]` and
+  `avail height 900` where the persona's viewport read `813` and `875`. The
+  keeper now records the reading the page gave after its last apply (user agent,
+  timezone, screen, viewport, pixel ratio) and re-applies on any drift from it,
+  so window and screen metrics survive a closed command the way the user agent
+  does.
+
 - A worker's WebGL now answers from the persona. The serialised worker body
   patched navigator, time and canvas, but not the two unmasked adapter queries,
   so creepjs read the physical adapter (`ANGLE Metal Renderer: Apple M4`) in its

@@ -27,10 +27,27 @@ class FakeCDP:
     """The shape the keeper uses: ``call``, ``poll``, ``evaluate``, ``listener``."""
 
     def __init__(self, ua: str = UA, events=None, fail=()):
-        self.ua = ua
         self.events = list(events or [])
         self.calls = []
         self.fail = set(fail)
+        # What the page reports with the persona in place.  The keeper holds this
+        # reading and re-applies when the page stops matching it.
+        self.reading = {
+            "ua": ua,
+            "tz": "America/Denver",
+            "screen": [1600, 900],
+            "avail": [1600, 875],
+            "inner": [1600, 813],
+            "dpr": 1,
+        }
+
+    @property
+    def ua(self):
+        return self.reading["ua"]
+
+    @ua.setter
+    def ua(self, value):
+        self.reading["ua"] = value
 
     def call(self, method, params=None, timeout=30.0, session_id=None):
         if method in self.fail:
@@ -44,7 +61,7 @@ class FakeCDP:
     def evaluate(self, expression, session_id=None, await_promise=False):
         self.calls.append(("Runtime.evaluate", {"expression": expression}, session_id))
         if expression == keeper.CHECK_JS:
-            return self.ua
+            return json.dumps(self.reading)
         return {"context": "function c() {}", "time": "function t() {}"}
 
     def applied(self):
@@ -87,6 +104,36 @@ def test_the_keeper_puts_the_persona_back_when_the_page_loses_it():
     cdp.ua = "Mozilla/5.0 (Macintosh) HeadlessChrome/156.0.0.0"
     assert k.tick(now=5.0) is True
     assert len(cdp.applied()) == 2
+
+
+def test_a_lost_viewport_is_restored_even_with_the_user_agent_still_in_place():
+    """Clearing the metrics override leaves the user agent alone.
+
+    Measured on a session: `Emulation.clearDeviceMetricsOverride` took the
+    emulated viewport away and `navigator.userAgent` still read the persona, so a
+    keeper that only compared user agents reported a page that measured the host
+    window as fine.  The reading it holds now includes the viewport.
+    """
+    cdp = FakeCDP()
+    k = keeper.Keeper(cdp, PERSONA, "x")
+    k.install()
+    held = dict(cdp.reading)
+    cdp.reading["inner"] = [1600, 900]
+    cdp.reading["avail"] = [1600, 900]
+    assert cdp.reading["ua"] == held["ua"]
+    assert k.tick(now=5.0) is True
+    assert len(cdp.applied()) == 2
+
+
+def test_the_keeper_records_what_the_page_said_with_the_persona_in_place():
+    cdp = FakeCDP()
+    k = keeper.Keeper(cdp, PERSONA, "x")
+    k.install()
+    assert k.held == cdp.reading
+    # An unreadable page is not a match, so the next tick applies again rather
+    # than leaving a page nobody has looked at alone.
+    k.held = None
+    assert k.matches() is False
 
 
 def test_an_apply_a_command_is_holding_is_retried_not_fatal():
@@ -137,10 +184,12 @@ def test_the_keeper_holds_the_persona_for_code_that_runs_after_a_command(home):
     browse.open_session("hold", persona, headless=True,
                         url="data:text/html,<title>hold</title><h1>hold</h1>")
     try:
-        deadline = time.time() + 15
-        while time.time() < deadline and not browse._keeper_alive(browse.load_state("hold")):
-            time.sleep(0.2)
-        assert browse._keeper_alive(browse.load_state("hold")), "the keeper did not start"
+        # The keeper reads the session file to find its page, so `open` has to
+        # have written it before the keeper starts: a keeper that won that race
+        # read nothing, exited, and left the page on the stock browser while
+        # `open` reported success.
+        assert browse._keeper_alive(browse.load_state("hold")), \
+            "the keeper has to be running by the time open returns"
 
         browse.evaluate(
             "hold",

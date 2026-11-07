@@ -26,6 +26,7 @@ the next command either.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -34,8 +35,18 @@ from typing import Any, Callable, Dict, Optional
 from launcher.cdp import CDPError
 from launcher.ws import SocketCDP, WebSocketError, http_json
 
-# What the page reports when the persona is not applied to it.
-CHECK_JS = "navigator.userAgent"
+# Everything an emulation override controls that a page can read back.  The user
+# agent is not enough: `Emulation.clearDeviceMetricsOverride` leaves the user
+# agent in place and takes the viewport with it, so a keeper watching the user
+# agent alone reported the persona while the page measured the host window.
+CHECK_JS = r"""JSON.stringify({
+  ua: navigator.userAgent,
+  tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  screen: [screen.width, screen.height],
+  avail: [screen.availWidth, screen.availHeight],
+  inner: [innerWidth, innerHeight],
+  dpr: devicePixelRatio
+})"""
 
 
 class Keeper:
@@ -51,8 +62,12 @@ class Keeper:
         self.source = source
         self.interval = interval
         self.applied = False
+        # The reading the page gave after the last successful apply.  Drift from
+        # it is what "the persona is gone" means, whatever part went missing.
+        self.held: Optional[Dict[str, Any]] = None
         self._apply = apply or self._send_apply
         self._next_check = 0.0
+        self._last_error: Optional[str] = None
         self.workers = WorkerTargets(cdp, persona, self.sources)
 
     # -- the two halves ----------------------------------------------------
@@ -79,19 +94,50 @@ class Keeper:
         self.restore()
         return configured
 
-    def matches(self) -> bool:
+    def read(self) -> Optional[Dict[str, Any]]:
+        """What the page reports now, or ``None`` if it could not be read."""
         try:
-            return self.cdp.evaluate(CHECK_JS) == self.persona.get("ua")
+            raw = self.cdp.evaluate(CHECK_JS)
         except (CDPError, WebSocketError):
+            return None
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                return None
+        return raw if isinstance(raw, dict) else None
+
+    def matches(self) -> bool:
+        """Whether the page still reads exactly as it did after the last apply.
+
+        Comparing against the recorded reading rather than the persona's own
+        values keeps this honest about facts the persona does not name: the
+        emulated viewport height is the window minus its frame, which no persona
+        field states, and a page that lost only that had to be caught anyway.
+        """
+        if self.held is None:
             return False
+        return self.read() == self.held
 
     def restore(self) -> bool:
         try:
             self._apply()
-        except (CDPError, WebSocketError):
+        except (CDPError, WebSocketError) as exc:
             # Most likely a command's session is holding the locale override at
             # this instant.  Nothing is wrong with the keeper; try next tick.
+            # Report the first of each failure: an apply that keeps failing used
+            # to be indistinguishable from a page that never needed one.
+            message = str(exc)
+            if message != self._last_error:
+                self._last_error = message
+                print("keeper: apply failed, retrying: %s" % message, file=sys.stderr)
             return False
+        self._last_error = None
+        # Record what the page says with the persona in place, so the next tick
+        # can tell a page that kept it from one that lost any part of it.
+        reading = self.read()
+        if reading is not None:
+            self.held = reading
         self.applied = True
         return True
 

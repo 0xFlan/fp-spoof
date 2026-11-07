@@ -721,9 +721,11 @@ is what makes the persona outlive the command. Emulation belongs to the session
 that sent it, so when a command's socket closed the page went back to the stock
 browser: a fingerprint check on a timer, a worker started late, or a promise that
 resolved afterwards was measured as stock Chrome. `fps browse open` starts the
-keeper, it puts the persona back whenever the page stops reporting it, and
-`fps browse close` stops it. Commands then attach and act without applying a
-second copy, because Chrome allows one locale override at a time. A challenge page
+keeper, which re-applies the persona whenever the page drifts from the reading
+it took after its last apply -- user agent, timezone, screen, viewport and pixel
+ratio -- so a cleared metrics override comes back the same way a lost user agent
+used to, and `fps browse close` stops it. Commands then attach and act without
+applying a second copy, because Chrome allows one locale override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move
 is -- the window is visible, so a person clears it and
 `fps browse wait --until free` carries on. Nothing here claims to solve a

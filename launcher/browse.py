@@ -403,13 +403,20 @@ def open_session(
         # the persona store, and without proxy credentials ever being written.
         "persona_values": redact_persona(persona),
     }
+    # The keeper finds its session by reading this file, so it has to exist
+    # first: a keeper started before the write found no session, exited, and
+    # left the page on the stock browser while `open` reported success.  Measured
+    # once as a session reporting `innerHeight 813` (the real window) where the
+    # emulated viewport is 900, and again as a page that read
+    # `HeadlessChrome/156` right after its first navigation.
+    _write_state(name, state)
     keeper = _start_keeper(name)
     if keeper:
         # One holder for the whole session: every later command attaches to a
         # page that still reports the persona, and code the page runs after a
         # command returns is measured with the persona applied.
         state["keeper_pid"] = keeper
-    _write_state(name, state)
+        _write_state(name, state)
     return {
         "ok": True,
         "session": name,
