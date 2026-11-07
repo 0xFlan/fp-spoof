@@ -206,6 +206,62 @@ def keeper_report(name: str, state: Dict[str, Any]) -> Dict[str, Any]:
     return report
 
 
+def restart_keeper(name: str, timeout: float = 5.0) -> Dict[str, Any]:
+    """Replace a session's keeper without touching its browser.
+
+    A keeper that died, or one alive but never applying the persona, used to
+    leave only one recovery: close the session and open another, which throws
+    away the profile's tabs and anything the page held in memory.  This starts a
+    replacement against the same browser and the same tab, waits for the
+    replacement's first heartbeat, and reports what it read.
+    """
+    state = load_state(name)
+    previous = int(state.get("keeper_pid") or 0)
+    # Only a keeper that was running is replaced; a pid left behind by one that
+    # died is not something this command stopped.
+    replaced = previous if previous and _pid_alive(previous) else None
+    if previous and _pid_alive(previous):
+        try:
+            os.kill(previous, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + timeout
+        while time.time() < deadline and _pid_alive(previous):
+            time.sleep(0.05)
+        if _pid_alive(previous):
+            # A keeper stuck in a blocked read does not act on SIGTERM; one
+            # holder has to be gone before another can take the locale override.
+            try:
+                os.kill(previous, signal.SIGKILL)
+            except OSError:
+                pass
+            deadline = time.time() + 2
+            while time.time() < deadline and _pid_alive(previous):
+                time.sleep(0.05)
+    # A heartbeat left by the old keeper would be read as the new one's.
+    (sessions_dir() / name / "keeper.status").unlink(missing_ok=True)
+    pid = _start_keeper(name)
+    if not pid:
+        raise BrowseError("could not start a keeper for session %r" % name)
+    state["keeper_pid"] = pid
+    _write_state(name, state)
+    report = keeper_report(name, state)
+    deadline = time.time() + timeout
+    while time.time() < deadline and report.get("held") is None and not report.get("error"):
+        time.sleep(0.1)
+        report = keeper_report(name, state)
+    if report.get("held") is None and not report.get("error"):
+        report["error"] = "the new keeper wrote no reading within %.0fs" % timeout
+    return {
+        "ok": bool(report.get("running")) and not report.get("error"),
+        "session": name,
+        "replaced_pid": replaced,
+        "pid": pid,
+        "url": state.get("last_url"),
+        "keeper": report,
+    }
+
+
 def list_sessions() -> List[Dict[str, Any]]:
     """Every session whose browser is still alive; dead state files are removed."""
     found: List[Dict[str, Any]] = []
@@ -1165,7 +1221,15 @@ def run(args: Any) -> Dict[str, Any]:
                                 chrome=args.chrome, proxy=args.proxy,
                                 url=args.url, timeout=args.timeout)
         if command == "state":
-            return {"ok": True, "sessions": list_sessions()}
+            sessions = list_sessions()
+            # A keeper alive but failing means the pages here are not the
+            # persona right now.  The verb still lists every session; the exit
+            # status is what a script reads, and the names say which one.
+            wedged = [entry["session"] for entry in sessions
+                      if entry["keeper"]["running"] and entry["keeper"].get("error")]
+            return {"ok": not wedged, "sessions": sessions, "wedged": wedged}
+        if command == "restart":
+            return restart_keeper(name)
         if command == "go":
             return navigate(name, args.url, timeout=args.timeout)
         if command == "snapshot":

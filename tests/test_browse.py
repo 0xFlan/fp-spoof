@@ -134,6 +134,27 @@ def test_session_names_cannot_escape_the_sessions_directory(home):
             browse.load_state(name)
 
 
+def test_state_exits_non_zero_and_names_a_failing_keeper(home, capsys):
+    """A keeper alive but unable to apply means the pages are not the persona."""
+    from api import cli
+
+    browse._write_state("warm", {"pid": os.getpid(), "port": 9222,
+                                 "keeper_pid": os.getpid()})
+    heartbeat = browse.sessions_dir() / "warm" / "keeper.status"
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat.write_text(json.dumps({"applied_at": None, "held": None,
+                                     "error": "Another locale override is already in effect"}))
+    assert cli.main(["browse", "state"]) == 1
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["wedged"] == ["warm"]
+    assert shown["sessions"][0]["keeper"]["error"]
+
+    heartbeat.write_text(json.dumps({"applied_at": "2026-01-01T00:00:00Z",
+                                     "held": {"inner": [1600, 900]}, "error": None}))
+    assert cli.main(["browse", "state"]) == 0
+    assert json.loads(capsys.readouterr().out)["wedged"] == []
+
+
 def test_closing_an_unknown_session_is_an_error_not_a_crash(home):
     with pytest.raises(browse.BrowseError):
         browse.close_session("never-started")

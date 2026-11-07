@@ -10,8 +10,11 @@ command's socket has closed.
 from __future__ import annotations
 
 import json
+import os
 import random
 import shutil
+import subprocess
+import sys
 import time
 
 import pytest
@@ -186,6 +189,66 @@ def test_a_command_knows_whether_a_keeper_holds_the_session():
     assert browse._keeper_alive({"keeper_pid": os.getpid()}) is True
     assert browse._keeper_alive({"keeper_pid": 999999}) is False
     assert browse._keeper_alive({}) is False
+
+
+def _beat(home, name, payload):
+    path = browse.sessions_dir() / name / "keeper.status"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload))
+
+
+def test_restart_replaces_a_dead_keeper_and_keeps_the_session(home, monkeypatch):
+    browse._write_state("s1", {"pid": os.getpid(), "port": 1, "keeper_pid": 999999})
+    started = []
+
+    def fake_start(name):
+        started.append(name)
+        # A live pid: `state` decides whether a keeper is running by its pid, so
+        # a stand-in number would be reported as a session with no keeper.
+        _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
+                           "held": {"inner": [1600, 900]}, "error": None,
+                           "pid": os.getpid()})
+        return os.getpid()
+
+    monkeypatch.setattr(browse, "_start_keeper", fake_start)
+    result = browse.restart_keeper("s1", timeout=1.0)
+    assert started == ["s1"]
+    assert result["ok"] is True
+    assert result["pid"] == os.getpid()
+    assert result["replaced_pid"] is None
+    assert result["keeper"]["held"]["inner"] == [1600, 900]
+    # The browser's own pid is untouched: only the keeper was replaced.
+    kept = browse.load_state("s1")
+    assert kept["pid"] == os.getpid()
+    assert kept["keeper_pid"] == os.getpid()
+
+
+def test_restart_stops_the_keeper_it_replaces(home, monkeypatch):
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        browse._write_state("s2", {"pid": os.getpid(), "port": 1, "keeper_pid": other.pid})
+
+        def fake_start(name):
+            _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
+                               "held": {"inner": [1600, 900]}, "error": None, "pid": 4243})
+            return 4243
+
+        monkeypatch.setattr(browse, "_start_keeper", fake_start)
+        result = browse.restart_keeper("s2", timeout=5.0)
+        assert result["replaced_pid"] == other.pid
+        assert result["pid"] == 4243
+        assert other.wait(timeout=5) is not None, "the replaced keeper has to be gone"
+    finally:
+        if other.poll() is None:
+            other.kill()
+
+
+def test_a_keeper_that_never_reports_fails_the_restart(home, monkeypatch):
+    browse._write_state("s3", {"pid": os.getpid(), "port": 1, "keeper_pid": 0})
+    monkeypatch.setattr(browse, "_start_keeper", lambda name: 4244)
+    result = browse.restart_keeper("s3", timeout=0.2)
+    assert result["ok"] is False
+    assert "no reading" in result["keeper"]["error"]
 
 
 @pytest.fixture()

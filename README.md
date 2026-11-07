@@ -711,6 +711,7 @@ fps browse type e2 "search terms" --submit
 fps browse select e5 "Germany"
 fps browse back
 fps browse read
+fps browse restart         # new keeper for this session; the browser and its tabs stay
 fps browse close
 ```
 
@@ -726,8 +727,12 @@ it took after its last apply -- user agent, timezone, screen, viewport and pixel
 ratio -- so a cleared metrics override comes back the same way a lost user agent
 used to, and `fps browse close` stops it. `fps browse state` reports whether that
 keeper is running and what it last applied, so a session whose pages are not the
-persona is visible without reading its log. Commands then attach and act without
-applying a second copy, because Chrome allows one locale override at a time. A challenge page
+persona is visible without reading its log. `fps browse restart` replaces a keeper
+that died or never applied against the same browser and tab, so a wedged session
+is recovered without losing its pages; `fps browse state` exits non-zero and
+names the session when a running keeper reports an error. Commands then attach
+and act without applying a second copy, because Chrome allows one locale
+override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move
 is -- the window is visible, so a person clears it and
 `fps browse wait --until free` carries on. Nothing here claims to solve a

@@ -24,6 +24,16 @@
   so window and screen metrics survive a closed command the way the user agent
   does.
 
+- `fps browse state` exits 1 and names the sessions whose keeper is running but
+  failing, so a loop can react instead of reading the JSON. A keeper that is
+  alive and unable to apply -- the usual cause is another session holding the
+  locale override -- means the pages in that session are the stock browser.
+
+- `fps browse restart` replaces a session's keeper without closing the browser:
+  the same profile, the same tabs and the page state in memory survive, and the
+  command reports the replacement's first reading. Recovering a dead or wedged
+  session used to mean `close` and `open`, which loses all of that.
+
 - `fps browse state` reports each session's keeper: whether it is running, when
   it last applied, the reading it holds, and the last error when an apply keeps
   being rejected. Every failure used to be swallowed, so a session whose pages

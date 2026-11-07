@@ -1341,8 +1341,14 @@ def build_parser() -> argparse.ArgumentParser:
     browse_open.add_argument("--timeout", type=float, default=30.0)
     browse_open.set_defaults(handler=cmd_browse)
 
-    browse_state = browse_sub.add_parser("state", help="list running sessions")
+    browse_state = browse_sub.add_parser(
+        "state", help="list running sessions; exits 1 when a keeper is failing")
     browse_state.set_defaults(handler=cmd_browse)
+
+    browse_restart = browse_sub.add_parser(
+        "restart", help="replace a session's keeper without closing the browser")
+    _session_flag(browse_restart)
+    browse_restart.set_defaults(handler=cmd_browse)
 
     browse_go = browse_sub.add_parser("go", help="navigate the session")
     browse_go.add_argument("url")
