@@ -322,6 +322,49 @@ def _stale_state(name: str) -> Optional[Dict[str, Any]]:
     return state if isinstance(state, dict) else None
 
 
+def _last_exit_path(name: str) -> Path:
+    return sessions_dir() / name / "last-exit.json"
+
+
+def _write_last_exit(name: str, how: Dict[str, Any], pid: int) -> None:
+    """Record how this session's browser ended, for the next `open` to report."""
+    path = _last_exit_path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(how, pid=pid, at=_stamp()), indent=2, default=str))
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _previous_exit(name: str) -> Optional[Dict[str, Any]]:
+    """How the previous browser for this session ended, when that cost it writes.
+
+    A session record still on disk means nothing closed that browser: `close`
+    removes the record only after the browser is gone.  Otherwise the note a
+    close leaves says whether the profile was written on the way out or the
+    browser had to be signalled, which is the difference measured in
+    ``docs/evidence/browse-keeper-session.md``.
+    """
+    record = _stale_state(name)
+    if record and not _pid_alive(int(record.get("pid") or 0)):
+        return {"ended_with": "no close", "pid": int(record.get("pid") or 0),
+                "started": record.get("started"), "writes_at_risk": True,
+                "note": "the previous browser ended without `fps browse close`, so "
+                        "cookies and storage it had not written are gone"}
+    try:
+        note = json.loads(_last_exit_path(name).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(note, dict) or not note.get("signalled"):
+        return None
+    return {"ended_with": note["signalled"], "pid": note.get("pid"),
+            "at": note.get("at"), "writes_at_risk": True,
+            "note": "the previous browser was signalled (%s), which does not write "
+                    "the profile; cookies written just before it may be missing"
+                    % note["signalled"]}
+
+
 def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0) -> Dict[str, Any]:
     """Open a session's browser again after it died, on the same profile.
 
@@ -346,6 +389,9 @@ def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0) -> D
                           "written to the session record; run `fps browse open` again" % name)
     persona.setdefault("name", prior.get("persona"))
     _state_path(name).unlink(missing_ok=True)
+    # The record was the evidence this browser died unclosed; with it gone, a note
+    # from an older close would be reported as if it were this one's ending.
+    _last_exit_path(name).unlink(missing_ok=True)
     return open_session(name, persona, headless=bool(prior.get("headless")),
                         chrome=prior.get("chrome"),
                         url=prior.get("last_url") or "about:blank", timeout=timeout)
@@ -606,6 +652,9 @@ def open_session(
     """Start a persona browser that later commands attach to."""
     if not _name_ok(name):
         raise BrowseError("%r is not a session name; use letters, digits, dot, dash" % name)
+    # Read this before `load_state`, which removes a dead session's record: that
+    # record is the evidence the previous browser was never closed.
+    previous = _previous_exit(name)
     existing = None
     if _state_path(name).exists():
         try:
@@ -771,6 +820,11 @@ def open_session(
         "cdp": state["cdp"],
         "next": "fps browse snapshot --session %s" % name,
     }
+    if previous:
+        # Said before the caller assumes the profile still holds what the last
+        # session wrote: an agent that knows cookies may be gone can redo the
+        # login instead of debugging a site that silently logged it out.
+        result["previous"] = previous
     if report is not None:
         result["keeper"] = report
         if not (report.get("held") and not report.get("error")):
@@ -1502,7 +1556,11 @@ def _stop_browser(pid: int, cdp_url: Optional[str] = None, port: Optional[int] =
     return {"exited": not _pid_alive(pid), "asked": asked, "signalled": signalled}
 
 
-def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
+def close_session(name: str, purge: bool = False, timeout: float = 5.0) -> Dict[str, Any]:
+    """End a session's browser the way quitting does; `timeout` is the wait before signals."""
+    timeout = float(timeout)
+    if timeout <= 0:
+        raise BrowseError("--timeout must be greater than zero")
     state = load_state(name)
     keeper = int(state.get("keeper_pid") or 0)
     if keeper:
@@ -1510,8 +1568,8 @@ def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
             os.kill(keeper, signal.SIGTERM)
         except OSError:
             pass
-    stopped = _stop_browser(int(state.get("pid") or 0), state.get("cdp"),
-                            port=state.get("port"))
+    pid = int(state.get("pid") or 0)
+    stopped = _stop_browser(pid, state.get("cdp"), port=state.get("port"), timeout=timeout)
     if not stopped["exited"]:
         # The record is the only thing that can find this browser again, so a
         # browser that ignored both the close and the signals keeps its session
@@ -1521,6 +1579,7 @@ def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
                          "signalled, and its session record is kept so it can be found"
                          % state.get("pid"),
                 "how": stopped}
+    _write_last_exit(name, stopped, pid)
     _state_path(name).unlink(missing_ok=True)
     (sessions_dir() / name / "keeper.status").unlink(missing_ok=True)
     if purge:
@@ -1585,7 +1644,7 @@ def run(args: Any) -> Dict[str, Any]:
             return wait_until(name, until=args.until, selector=args.selector,
                               timeout=args.timeout)
         if command == "close":
-            return close_session(name, purge=args.purge)
+            return close_session(name, purge=args.purge, timeout=args.timeout)
         raise BrowseError("unknown browse command %r" % (command,))
     except BrowseError:
         raise

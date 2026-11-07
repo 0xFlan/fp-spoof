@@ -384,3 +384,62 @@ def test_open_ends_a_browser_it_could_not_configure_through_the_same_close(home,
         browse.open_session("wonky", persona, headless=True, timeout=3)
     assert "could not configure the browser" in str(caught.value)
     assert len(stopped) == 1 and stopped[0][0] > 0 and stopped[0][1] > 0
+
+
+def test_close_takes_a_timeout_and_records_how_it_ended(home, monkeypatch):
+    seen = {}
+
+    def fake_stop(pid, cdp_url=None, port=None, timeout=5.0):
+        seen["timeout"] = timeout
+        return {"exited": True, "asked": True, "signalled": "sigterm"}
+
+    monkeypatch.setattr(browse, "_stop_browser", fake_stop)
+    browse._write_state("slow", {"pid": os.getpid(), "port": 1, "cdp": "ws://x"})
+    result = browse.close_session("slow", timeout=0.4)
+    assert seen["timeout"] == 0.4
+    assert result["ok"] is True and result["how"]["signalled"] == "sigterm"
+    note = json.loads((browse.sessions_dir() / "slow" / "last-exit.json").read_text())
+    assert note["signalled"] == "sigterm" and note["pid"] == os.getpid()
+    assert browse._previous_exit("slow")["ended_with"] == "sigterm"
+    shutil.rmtree(browse.sessions_dir() / "slow", ignore_errors=True)
+
+
+def test_close_refuses_a_timeout_that_cannot_wait(home):
+    browse._write_state("zero", {"pid": os.getpid(), "port": 1, "cdp": "ws://x"})
+    with pytest.raises(browse.BrowseError):
+        browse.close_session("zero", timeout=0)
+    assert browse._state_path("zero").exists(), "a refused close touches nothing"
+    browse._state_path("zero").unlink()
+
+
+def test_previous_exit_names_a_browser_nothing_closed(home):
+    proc = _child()
+    proc.kill()
+    proc.wait(timeout=5)
+    browse._write_state("crashed", {"pid": proc.pid, "port": 1, "cdp": "ws://x",
+                                    "started": "then"})
+    previous = browse._previous_exit("crashed")
+    assert previous["ended_with"] == "no close" and previous["writes_at_risk"] is True
+    browse._state_path("crashed").unlink()
+
+
+def test_previous_exit_is_silent_about_a_clean_close(home):
+    assert browse._previous_exit("fresh") is None
+    browse.sessions_dir().mkdir(parents=True, exist_ok=True)
+    browse._write_last_exit("clean", {"exited": True, "asked": True, "signalled": None}, 1)
+    assert browse._previous_exit("clean") is None
+
+
+@pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser is installed")
+def test_open_reports_a_previous_end_that_cost_writes(home, monkeypatch):
+    from fpr.fingerprint import gen
+
+    persona = gen(random.Random(12), "chrome", "mac")
+    persona["name"] = "afterkill"
+    told = {"ended_with": "no close", "writes_at_risk": True, "note": "gone"}
+    monkeypatch.setattr(browse, "_previous_exit", lambda name: dict(told))
+    result = browse.open_session("afterkill", persona, headless=True)
+    try:
+        assert result["previous"] == told
+    finally:
+        browse.close_session("afterkill", purge=True)

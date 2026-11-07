@@ -2,6 +2,21 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- `fps browse open` says when the session's profile was left by a browser that did
+  not write it. A killed browser leaves whatever it had not committed behind, and
+  `open` used to start on that profile silently, so an agent read a site logged out
+  again as the site's own doing. Every close now records how its browser ended, and
+  `open` reports it as `previous` when that ending cost writes: `ended_with:
+  sigterm`/`sigkill` for a browser that had to be signalled, and `ended_with: no
+  close` when the session record was still on disk, which only happens when nothing
+  closed that browser. Both carry `writes_at_risk` and a note. Measured by
+  SIGKILLing a session's browser and reopening it: the open named the missing close,
+  and the profile held no cookie and no localStorage entry.
+
+- `fps browse close --timeout SECONDS` sets how long a close waits for the browser
+  to exit before it signals it, for a browser slow to write a large profile. A zero
+  or negative timeout is refused before anything is touched.
+
 - A browsing session keeps the persona between commands. Emulation belongs to
   the CDP session that sent it, so `fps browse` used to revert to the stock
   browser the moment a command returned: a page computing on a timer, a worker

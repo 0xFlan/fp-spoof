@@ -1444,6 +1444,8 @@ def build_parser() -> argparse.ArgumentParser:
     browse_close = browse_sub.add_parser("close", help="stop the session")
     _session_flag(browse_close)
     browse_close.add_argument("--purge", action="store_true", help="delete the profile too")
+    browse_close.add_argument("--timeout", type=float, default=5.0,
+                              help="seconds to wait for the browser to close before signalling it")
     browse_close.set_defaults(handler=cmd_browse)
 
     return parser

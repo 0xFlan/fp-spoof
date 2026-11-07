@@ -179,3 +179,25 @@ a signal is real -- asking Chrome to close kept a cookie set immediately before 
 and SIGTERM and SIGKILL did not -- so `close` asks first and signals only a browser
 that will not go, `open` ends a browser it could not configure the same way, and
 the result's `how` says which path ended it (`asked`, `signalled`, `exited`).
+
+### What the next open says about the previous browser
+
+Same session, one `eval` setting `durable=1` with `max-age=3600` and a
+localStorage entry, then SIGKILL to the browser pid with no `close` at all, then
+`fps browse open` on the same profile.
+
+| what was read | result |
+| --- | --- |
+| `previous` in the reopened session's result | `{"ended_with": "no close", "pid": 92408, "started": "2026-11-07T22:59:33Z", "writes_at_risk": true, "note": "the previous browser ended without `fps browse close`, ..."}` |
+| cookie and localStorage after that kill | `{"cookie":"","storage":null}` |
+| `previous` after a clean `close` and reopen | absent |
+| `close --timeout 0.4` | exit 0, `how: {"exited": true, "asked": true, "signalled": null}` |
+| note left by that close | `{"exited": true, "asked": true, "signalled": null, "pid": 92425, "at": "2026-11-07T22:59:35Z"}` |
+
+The launcher cannot tell a crash from a kill, so it reports the fact it can prove:
+the session record was still on disk when `open` ran, and `close` removes that
+record only after the browser is gone. A close that had to signal removes the
+record too, but leaves the signal in the note, so the next open reports
+`sigterm` or `sigkill` instead. A clean close reports nothing, which is the row
+where `previous` is absent: the reopen has no reason to warn about writes it
+kept.
