@@ -24,6 +24,17 @@
   so window and screen metrics survive a closed command the way the user agent
   does.
 
+- `fps browse open` waits for the keeper's first clean reading before it
+  returns, so a session is never handed over on the stock browser. When the
+  keeper cannot apply, `open` exits 1 with the keeper's error, keeps the session
+  and names `fps browse restart` as the recovery instead of discarding it.
+
+- `fps browse supervise` restarts keepers that die or stay wedged, for as long
+  as it runs and for every running session or the `--session` names given. It
+  replaces only the keeper: the profile, tabs and page state are left alone. A
+  wedged keeper gets `--grace` seconds to recover first, and a restart that does
+  not come back clean backs off instead of retrying in a tight loop.
+
 - `fps browse watch` blocks until the session's keeper holds a clean reading, so
   a script starts work on a page that is the persona rather than one that
   happened to load in the gap before the keeper applied. It exits 1 with the

@@ -304,6 +304,123 @@ def watch_keeper(name: str, timeout: float = 60.0, interval: float = 0.25) -> Di
         time.sleep(min(interval, max(0.02, deadline - time.time())))
 
 
+def _stamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _report_event(event: Dict[str, Any]) -> None:
+    """One JSON line per event, where a supervisor's log can catch it."""
+    print(json.dumps(event, default=str), file=sys.stderr, flush=True)
+
+
+def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
+              duration: float = 0.0, grace: float = 3.0) -> Dict[str, Any]:
+    """Replace keepers that die or stay wedged, leaving the browsers alone.
+
+    `fps browse watch` waits for one clean reading; this is the loop that keeps
+    a session worth waiting for.  Only the keeper is replaced: the profile, the
+    tabs and whatever the pages hold stay where they are, so a session that lost
+    its keeper -- or has one that cannot apply while another process holds the
+    locale override -- comes back without a reload.
+    """
+    started = time.time()
+    deadline = started + duration if duration > 0 else None
+    watched = list(names) if names is not None else None
+    events: List[Dict[str, Any]] = []
+    gone: List[str] = []
+    failing_since: Dict[str, Optional[float]] = {}
+    next_try: Dict[str, float] = {}
+    restarts: Dict[str, int] = {}
+    stopped = "finished"
+    try:
+        while True:
+            targets = (list(watched) if watched is not None
+                       else [entry["session"] for entry in list_sessions()])
+            if not targets:
+                break
+            for name in targets:
+                try:
+                    state = load_state(name)
+                except BrowseError as exc:
+                    # What died here is the browser, and no keeper brings that
+                    # back; stop claiming to supervise the session.
+                    event = {"at": _stamp(), "session": name, "action": "gone",
+                             "error": str(exc)}
+                    events.append(event)
+                    gone.append(name)
+                    _report_event(event)
+                    if watched is not None:
+                        watched = [other for other in watched if other != name]
+                    continue
+                report = keeper_report(name, state)
+                healthy = (bool(report.get("running")) and bool(report.get("held"))
+                           and not report.get("error"))
+                if healthy:
+                    failing_since[name] = None
+                    next_try[name] = 0.0
+                    continue
+                now = time.time()
+                if now < next_try.get(name, 0.0):
+                    continue
+                if report.get("running"):
+                    if failing_since.get(name) is None:
+                        failing_since[name] = now
+                    # A failed apply is often a command's own socket holding
+                    # the locale override; give it the grace period first.
+                    if now - float(failing_since[name]) < grace:
+                        continue
+                    action = "restart: %s" % (report.get("error") or "no reading held")
+                else:
+                    action = "restart: no keeper running"
+                result = restart_keeper(name)
+                restarts[name] = restarts.get(name, 0) + 1
+                failing_since[name] = None
+                # A replacement that did not come back clean is not retried in a
+                # tight loop: back off, up to a minute.
+                delay = max(interval, grace if result.get("ok")
+                            else min(60.0, grace * (2 ** restarts[name])))
+                next_try[name] = time.time() + delay
+                event = {"at": _stamp(), "session": name, "action": action,
+                         "ok": bool(result.get("ok")), "pid": result.get("pid"),
+                         "restarts": restarts[name], "error": result.get("error")}
+                events.append(event)
+                _report_event(event)
+            if deadline is not None and time.time() >= deadline:
+                break
+            pause = (interval if deadline is None
+                     else min(interval, max(0.05, deadline - time.time())))
+            time.sleep(pause)
+    except KeyboardInterrupt:
+        stopped = "signal"
+
+    final: Dict[str, Dict[str, Any]] = {}
+    for name in (watched if watched is not None
+                 else [entry["session"] for entry in list_sessions()]):
+        try:
+            state = load_state(name)
+        except BrowseError:
+            continue
+        report = keeper_report(name, state)
+        final[name] = {"running": bool(report.get("running")),
+                       "held": bool(report.get("held")),
+                       "error": report.get("error")}
+    unhealthy = sorted(name for name, entry in final.items()
+                       if not (entry["running"] and entry["held"] and not entry["error"]))
+    summary: Dict[str, Any] = {
+        "ok": not unhealthy,
+        "stopped": stopped,
+        "seconds": round(time.time() - started, 2),
+        "events": events,
+        "restarts": restarts,
+        "gone": gone,
+        "unhealthy": unhealthy,
+    }
+    if unhealthy:
+        summary["error"] = ("%d session(s) still without a clean reading: %s"
+                            % (len(unhealthy), ", ".join(unhealthy)))
+    return summary
+
+
 def list_sessions() -> List[Dict[str, Any]]:
     """Every session whose browser is still alive; dead state files are removed."""
     found: List[Dict[str, Any]] = []
@@ -376,6 +493,26 @@ def _persona(name: str) -> Dict[str, Any]:
     persona = dict(row.get("persona") or {})
     persona.setdefault("name", row.get("name"))
     return persona
+
+
+def _await_reading(name: str, state: Dict[str, Any], timeout: float,
+                   interval: float = 0.1) -> Dict[str, Any]:
+    """Wait for the keeper's first clean reading, or return what it said.
+
+    `open` used to return the moment the keeper process existed, so the caller's
+    first command could land in the gap before the persona was applied -- the
+    same stock-browser window this keeper exists to close, just moved into the
+    caller's hands.  The wait ends on the recorded reading, not on a sleep, and
+    ends early if the keeper is gone: waiting does not bring a process back.
+    """
+    deadline = time.time() + max(0.0, timeout)
+    report = keeper_report(name, state)
+    while not (report.get("held") and not report.get("error")):
+        if not report.get("running") or time.time() >= deadline:
+            break
+        time.sleep(min(interval, max(0.02, deadline - time.time())))
+        report = keeper_report(name, state)
+    return report
 
 
 def open_session(
@@ -535,13 +672,17 @@ def open_session(
     # `HeadlessChrome/156` right after its first navigation.
     _write_state(name, state)
     keeper = _start_keeper(name)
+    report: Optional[Dict[str, Any]] = None
     if keeper:
         # One holder for the whole session: every later command attaches to a
         # page that still reports the persona, and code the page runs after a
         # command returns is measured with the persona applied.
         state["keeper_pid"] = keeper
         _write_state(name, state)
-    return {
+        # Handing the session back before the keeper applied hands the caller a
+        # stock browser, so this waits for the reading the keeper recorded.
+        report = _await_reading(name, state, timeout)
+    result: Dict[str, Any] = {
         "ok": True,
         "session": name,
         "pid": process.pid,
@@ -552,6 +693,20 @@ def open_session(
         "cdp": state["cdp"],
         "next": "fps browse snapshot --session %s" % name,
     }
+    if report is not None:
+        result["keeper"] = report
+        if not (report.get("held") and not report.get("error")):
+            result["ok"] = False
+            if not report.get("running"):
+                result["error"] = ("the keeper exited before it applied the persona "
+                                   "(log: %s)" % (sessions_dir() / name / "keeper.log"))
+            else:
+                result["error"] = report.get("error") or (
+                    "the keeper held no reading within %.0fs" % timeout)
+            # The browser is up and its state file is written, so the session is
+            # recoverable rather than thrown away by a failed open.
+            result["recover"] = "fps browse restart --session %s" % name
+    return result
 
 
 def _connect(name: str) -> Tuple[SocketCDP, Dict[str, Any]]:
@@ -1274,6 +1429,9 @@ def run(args: Any) -> Dict[str, Any]:
             return restart_keeper(name)
         if command == "watch":
             return watch_keeper(name, timeout=args.timeout)
+        if command == "supervise":
+            return supervise(args.session, interval=args.interval,
+                             duration=args.duration, grace=args.grace)
         if command == "go":
             return navigate(name, args.url, timeout=args.timeout)
         if command == "snapshot":

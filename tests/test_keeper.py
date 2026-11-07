@@ -243,6 +243,75 @@ def test_restart_stops_the_keeper_it_replaces(home, monkeypatch):
             other.kill()
 
 
+def test_open_waits_for_the_first_reading_but_not_forever(home):
+    state = {"pid": os.getpid(), "port": 1, "keeper_pid": os.getpid()}
+    browse._write_state("slow", state)
+    started = time.time()
+    report = browse._await_reading("slow", state, timeout=0.2)
+    assert time.time() - started < 1.5, "an absent reading must not hang the wait"
+    assert report.get("running") is True and report.get("held") is None
+
+    _beat(home, "slow", {"applied_at": "2026-01-01T00:00:00Z",
+                          "held": {"inner": [1600, 900]}, "error": None})
+    assert browse._await_reading("slow", state, timeout=1.0)["held"] == {"inner": [1600, 900]}
+
+
+def test_supervise_restarts_a_dead_keeper(home, monkeypatch):
+    browse._write_state("s1", {"pid": os.getpid(), "port": 1, "keeper_pid": 999999})
+    calls = []
+
+    def fake(name, timeout=5.0):
+        calls.append(name)
+        browse._write_state(name, dict(browse.load_state(name), keeper_pid=os.getpid()))
+        _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
+                           "held": {"inner": [1600, 900]}, "error": None})
+        return {"ok": True, "session": name, "pid": os.getpid(), "keeper": {"held": {}}}
+
+    monkeypatch.setattr(browse, "restart_keeper", fake)
+    result = browse.supervise(["s1"], interval=0.05, duration=0.5)
+    assert calls == ["s1"], calls
+    assert result["events"][0]["action"] == "restart: no keeper running"
+    assert result["ok"] is True and result["unhealthy"] == []
+
+
+def test_supervise_replaces_a_wedged_keeper_after_the_grace(home, monkeypatch):
+    browse._write_state("s2", {"pid": os.getpid(), "port": 1, "keeper_pid": os.getpid()})
+    _beat(home, "s2", {"applied_at": None, "held": None,
+                       "error": "Another locale override is already in effect"})
+    calls = []
+
+    def fake(name, timeout=5.0):
+        calls.append(time.monotonic())
+        _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
+                           "held": {"inner": [1600, 900]}, "error": None})
+        return {"ok": True, "session": name, "pid": os.getpid(), "keeper": {"held": {}}}
+
+    monkeypatch.setattr(browse, "restart_keeper", fake)
+    started = time.monotonic()
+    result = browse.supervise(["s2"], interval=0.05, duration=1.0, grace=0.3)
+    assert len(calls) == 1, calls
+    assert calls[0] - started >= 0.25, "a wedged keeper gets its grace before replacement"
+    assert result["events"][0]["action"].startswith("restart: Another locale")
+
+
+def test_supervise_never_touches_a_healthy_session(home, monkeypatch):
+    browse._write_state("s3", {"pid": os.getpid(), "port": 1, "keeper_pid": os.getpid()})
+    _beat(home, "s3", {"applied_at": "2026-01-01T00:00:00Z",
+                       "held": {"inner": [1600, 900]}, "error": None})
+    monkeypatch.setattr(browse, "restart_keeper",
+                        lambda *a, **k: pytest.fail("a clean session must be left alone"))
+    result = browse.supervise(["s3"], interval=0.05, duration=0.3)
+    assert result["events"] == [] and result["ok"] is True
+
+
+def test_supervise_stops_watching_a_browser_that_is_gone(home):
+    started = time.time()
+    result = browse.supervise(["ghost"], interval=0.05, duration=3.0)
+    assert result["events"][0]["action"] == "gone"
+    assert result["gone"] == ["ghost"]
+    assert time.time() - started < 2.0, "there is nothing to wait for once the browser is gone"
+
+
 def test_a_keeper_that_never_reports_fails_the_restart(home, monkeypatch):
     browse._write_state("s3", {"pid": os.getpid(), "port": 1, "keeper_pid": 0})
     monkeypatch.setattr(browse, "_start_keeper", lambda name: 4244)

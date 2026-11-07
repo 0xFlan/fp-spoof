@@ -713,6 +713,7 @@ fps browse back
 fps browse read
 fps browse restart         # new keeper for this session; the browser and its tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
+fps browse supervise       # replace keepers that die or stay wedged; the browsers are untouched
 fps browse close
 ```
 
@@ -723,8 +724,9 @@ is what makes the persona outlive the command. Emulation belongs to the session
 that sent it, so when a command's socket closed the page went back to the stock
 browser: a fingerprint check on a timer, a worker started late, or a promise that
 resolved afterwards was measured as stock Chrome. `fps browse open` starts the
-keeper, which re-applies the persona whenever the page drifts from the reading
-it took after its last apply -- user agent, timezone, screen, viewport and pixel
+keeper and waits for its first reading, so the session is not handed over on the
+stock browser; the keeper re-applies the persona whenever the page drifts from
+the reading it took after its last apply -- user agent, timezone, screen, viewport and pixel
 ratio -- so a cleared metrics override comes back the same way a lost user agent
 used to, and `fps browse close` stops it. `fps browse state` reports whether that
 keeper is running and what it last applied, so a session whose pages are not the
@@ -733,7 +735,9 @@ that died or never applied against the same browser and tab, so a wedged session
 is recovered without losing its pages; `fps browse state` exits non-zero and
 names the session when a running keeper reports an error. `fps browse watch`
 blocks until that reading is clean, so a script starts work on a page that is the
-persona instead of sleeping and hoping. Commands then attach
+persona instead of sleeping and hoping, and `fps browse supervise` runs the same
+check as a loop: it replaces a keeper that died or stayed wedged, and touches
+nothing else in the session. Commands then attach
 and act without applying a second copy, because Chrome allows one locale
 override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move

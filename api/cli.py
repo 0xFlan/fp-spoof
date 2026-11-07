@@ -1357,6 +1357,18 @@ def build_parser() -> argparse.ArgumentParser:
                               help="give up after this many seconds (default 60)")
     browse_watch.set_defaults(handler=cmd_browse)
 
+    browse_supervise = browse_sub.add_parser(
+        "supervise", help="restart keepers that die or stay wedged; browsers are untouched")
+    browse_supervise.add_argument("--session", action="append", default=None,
+                                  help="watch this session (repeatable); default: every running session")
+    browse_supervise.add_argument("--interval", type=float, default=2.0,
+                                  help="seconds between checks (default 2)")
+    browse_supervise.add_argument("--grace", type=float, default=3.0,
+                                  help="seconds a wedged keeper may try to recover before it is replaced")
+    browse_supervise.add_argument("--for", dest="duration", type=float, default=0.0,
+                                  help="stop after this many seconds (default: run until no session is left)")
+    browse_supervise.set_defaults(handler=cmd_browse)
+
     browse_go = browse_sub.add_parser("go", help="navigate the session")
     browse_go.add_argument("url")
     _session_flag(browse_go)
