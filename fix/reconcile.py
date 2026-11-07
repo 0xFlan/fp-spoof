@@ -112,13 +112,15 @@ def reconcile(profile: Any) -> List[str]:
     if not rules["supportsDeviceMemory"]:
         if memory is not None:
             errors.add("memory-unsupported")
+    elif memory is None:
+        errors.add("memory-missing")
     else:
-        if memory is None:
-            errors.add("memory-missing")
-        else:
-            parsed_memory = _int(memory)
-            if parsed_memory is None or parsed_memory not in (os_spec.get("mem") or []):
-                errors.add("memory-out-of-range")
+        from fpr.device_memory import legal as memory_legal
+
+        # The rung has to be one this build's bounds allow, not merely one the
+        # catalog lists: Chromium before 147 never reports above 8 GiB.
+        if not memory_legal(memory, data.get("browser"), data.get("version"), platform):
+            errors.add("memory-out-of-range")
 
     cores = _int(data.get("hardwareConcurrency"))
     if cores is None:

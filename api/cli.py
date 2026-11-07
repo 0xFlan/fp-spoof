@@ -622,11 +622,26 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 str(check["actual"])[:40],
                 "ok" if check["ok"] else "FAIL",
             ))
+        rules = result.get("plausibility") or []
+        if rules:
+            print("")
+            print("%-22s %-14s %-40s %s" % ("PLAUSIBILITY", "EXPECTED", "OBSERVED", "RESULT"))
+            for rule in rules:
+                print("%-22s %-14s %-40s %s" % (
+                    rule["name"],
+                    str(rule["expected"])[:14],
+                    str(rule["actual"])[:40],
+                    "ok" if rule["ok"] else "FAIL",
+                ))
     passed = sum(1 for c in result["checks"] if c["ok"])
     total = len(result["checks"])
     if not getattr(args, "json", False):
         print("%d/%d checks passed" % (passed, total))
-    return 0 if passed == total else 1
+        rules = result.get("plausibility") or []
+        if rules:
+            held = sum(1 for rule in rules if rule["ok"])
+            print("%d/%d plausibility rules held" % (held, len(rules)))
+    return 0 if result.get("passed", passed == total) else 1
 
 
 def cmd_relay(args: argparse.Namespace) -> int:

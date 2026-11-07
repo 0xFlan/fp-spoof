@@ -674,6 +674,12 @@ PROBE_JS = r"""
     canvasHash: hashString(String.fromCharCode.apply(null, ctx.getImageData(0, 0, 220, 60).data)),
     dataUrlHash: hashString(canvas.toDataURL()),
     pluginsLength: navigator.plugins ? navigator.plugins.length : 0,
+    pluginNames: navigator.plugins ? Array.from(navigator.plugins).map(p => p.name).join(',') : '',
+    pdfViewerEnabled: !!navigator.pdfViewerEnabled,
+    innerW: window.innerWidth,
+    innerH: window.innerHeight,
+    outerW: window.outerWidth,
+    outerH: window.outerHeight,
     earlyUserAgent: typeof window.__EARLY_UA__ === 'string' ? window.__EARLY_UA__ : null,
     geoLat: geo ? geo[0] : null,
     geoLon: geo ? geo[1] : null
@@ -883,10 +889,17 @@ def verify_persona(
                 "different" if other_observed.get("audioHash") != observed.get("audioHash") else "same",
             ))
 
+    # Cross-field rules read only what the browser reported, so they hold (or
+    # fail) in both launcher and extension mode: two fields can each match the
+    # persona and still describe a device no engine produces.
+    from launcher.plausibility import rows as plausibility_rows
+
+    plausible = plausibility_rows(observed)
     return {
         "persona": {k: v for k, v in persona.items() if k in ("browser", "platform", "version", "ua")},
         "checks": checks,
+        "plausibility": plausible,
         "observed": observed,
         "headers": {k: v for k, v in headers.items() if k in ("user-agent", "sec-ch-ua", "accept-language")},
-        "passed": all(c["ok"] for c in checks),
+        "passed": all(c["ok"] for c in checks) and all(row["ok"] for row in plausible),
     }

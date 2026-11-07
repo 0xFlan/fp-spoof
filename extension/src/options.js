@@ -10,6 +10,7 @@ LOCKABLE,
 PLATFORM_LABEL,
 BROWSER_LABEL,
 nearestCity,
+memoryRungs,
 normaliseProxy,
 parseProxyUrl,
 ipSummary
@@ -19,7 +20,7 @@ const el = (id) => document.getElementById(id);
 const send = (message) => new Promise((resolve) => chrome.runtime.sendMessage(message, (r) => resolve(r || {})));
 const DPR_CHOICES = [1, 1.25, 1.5, 2, 3];
 const CORE_CHOICES = [2, 4, 6, 8, 12, 16];
-const MEMORY_CHOICES = [4, 8, 16, 32, null];
+
 let mirror = { personas: {} };
 let cities = null;
 let state = null;
@@ -254,8 +255,9 @@ node.innerHTML = '';
 for (const renderer of choices) node.appendChild(option(renderer, renderer));
 }
 function renderMemoryOptions() {
-const ios = draft.platform === 'ios';
-const choices = ios ? MEMORY_CHOICES.filter((m) => m != null && m <= 8) : MEMORY_CHOICES;
+// Only the rungs this build can report, so a saved persona never carries a
+// value Chrome would not have produced; Safari reports no memory at all.
+const choices = memoryRungs(draft).concat([null]);
 const node = el('deviceMemory');
 node.innerHTML = '';
 for (const value of choices) {

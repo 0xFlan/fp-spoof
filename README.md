@@ -509,6 +509,24 @@ a reload. A second persona is launched to prove that the noise differs between
 identities. Audio is checked the same way. The resolved `Intl` locale is also
 compared.
 
+Two fields can each match the persona and still describe a device no engine
+produces, which is the class of inconsistency FP-Inconsistent (ACM IMC 2025)
+scores. So the same run applies five cross-field rules to what the browser
+reported, and a contradiction fails the run by name:
+
+| Rule | What it reads |
+| --- | --- |
+| `ua/platform pair` | the OS named in the user agent against `navigator.platform` |
+| `touch points` | five on an iPhone or iPad, at least one on Android, none on a Mac |
+| `plugin family` | desktop Chromium presents its plugin list with the PDF viewer, and `pdfViewerEnabled` agrees with it |
+| `screen frame` | `screen.avail*` inside the screen, and on desktop the viewport inside its window |
+| `device memory rung` | `deviceMemory` is a rung the persona's own browser version reports, and present where that engine always reports one |
+
+The memory rung lives in `fpr/device_memory.py`, which the generator, the
+editor's memory control, the reconciler and the verification rule all read, so a
+persona cannot be generated, authored or repaired into a reading the engine
+never emits.
+
 ### 8.1 Verified results
 
 Measured on Chrome 156 on macOS on 2026-11-02. The full gate ran from a clean

@@ -396,7 +396,17 @@ def main() -> int:
 
             # Cores/memory and GPU.
             options.set_value("#hardwareConcurrency", 16)
-            options.set_value("#deviceMemory", 32)
+            # The memory select only offers rungs the persona's build can report,
+            # so pick the largest one the control actually has rather than
+            # assuming a value the engine would never produce.
+            memory_values = options.eval(
+                "[...document.querySelectorAll('#deviceMemory option')].map((o) => o.value).filter((v) => v !== '')"
+            )
+            current_memory = options.eval("document.querySelector('#deviceMemory').value")
+            memory_target = next((value for value in reversed(memory_values)
+                                  if value != current_memory), None)
+            if memory_target:
+                options.set_value("#deviceMemory", memory_target)
             gpu_values = options.eval(
                 "[...document.querySelectorAll('#webglRenderer option')].map((o) => o.value)"
             )

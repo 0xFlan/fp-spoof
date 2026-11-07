@@ -259,6 +259,24 @@ return { personas, error: null };
 }
 return { personas: { imported: parsed }, error: null };
 }
+// Chrome quantises navigator.deviceMemory to a power-of-two rung and clamps it
+// inside version bounds: 0.25-8 before Chrome 147, then 2-32 on desktop and
+// 1-8 on Android. A rung outside that table is not something the engine can
+// have produced, so the editor offers the table and the validator rejects
+// anything else.
+export const MEMORY_RUNGS = {
+legacy: [2, 4, 8],
+modernDesktop: [2, 4, 8, 16, 32],
+modernMobile: [1, 2, 4, 8]
+};
+export function memoryRungs(persona) {
+const browser = String((persona && persona.browser) || '').toLowerCase();
+if (browser !== 'chrome' && browser !== 'edge') return [];
+const major = parseInt(String((persona && persona.version) || '0').split('.')[0], 10) || 0;
+const mobile = persona.platform === 'android' || persona.platform === 'ios';
+if (major >= 147) return mobile ? MEMORY_RUNGS.modernMobile : MEMORY_RUNGS.modernDesktop;
+return MEMORY_RUNGS.legacy;
+}
 export function derived(persona) {
 if (!persona) return null;
 const p = { ...persona };
@@ -340,6 +358,12 @@ add('error', field, 'must be a number');
 const ios = persona.platform === 'ios';
 if (ios && persona.deviceMemory != null && persona.deviceMemory > 8) {
 add('error', 'deviceMemory', 'no iOS device reports more than 8 GB');
+}
+const memoryRungsForBuild = memoryRungs(persona);
+if (memoryRungsForBuild.length && persona.deviceMemory != null &&
+!memoryRungsForBuild.includes(Number(persona.deviceMemory))) {
+add('error', 'deviceMemory', 'this build reports one of ' +
+memoryRungsForBuild.join(' / ') + ' GB');
 }
 if (ios && persona.hardwareConcurrency > 8) {
 add('error', 'hardwareConcurrency', 'no iOS device reports more than 8 cores');
@@ -471,6 +495,18 @@ persona.deviceMemory == null ? null : Number(persona.deviceMemory)];
 describe(persona) {
 return persona.hardwareConcurrency + ' cores / ' +
 (persona.deviceMemory == null ? 'n/a' : persona.deviceMemory + ' GB');
+},
+// Another persona's memory reading belongs to that persona's build. Project it
+// onto a rung the active build can report, so tuning a Chrome persona never
+// offers the empty reading a Safari persona carries or a rung Chrome 131 has no
+// way to produce.
+project(source, active) {
+const rungs = memoryRungs(active);
+if (!rungs.length) return { ...source, deviceMemory: null };
+const wanted = Number(source.deviceMemory);
+const lower = Number.isFinite(wanted) ? rungs.filter((rung) => rung <= wanted) : [];
+const memory = lower.length ? lower[lower.length - 1] : rungs[0];
+return { ...source, deviceMemory: memory };
 }
 },
 {
@@ -500,10 +536,11 @@ const seen = new Set();
 const out = [];
 for (const source of Object.values(personas || {})) {
 if (!source || source.platform !== active.platform) continue;
-const value = tuneValue(bundle, source);
+const candidate = bundle.project ? bundle.project(source, active) : source;
+const value = tuneValue(bundle, candidate);
 if (seen.has(value)) continue;
 seen.add(value);
-out.push({ value, label: bundle.describe(source) });
+out.push({ value, label: bundle.describe(candidate) });
 }
 return out;
 }

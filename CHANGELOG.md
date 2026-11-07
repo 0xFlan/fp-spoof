@@ -2,6 +2,20 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- Verification scores the fingerprint against itself, and the persona data now
+  passes its own rules. `fps verify` adds five cross-field rules — the user
+  agent's OS against `navigator.platform`, touch points per device, the desktop
+  plugin family, the screen frame, and the `deviceMemory` rung — and a
+  contradiction fails the run by name rather than hiding inside a per-field
+  comparison. Mobile is scored on the screen/avail relation only: a phone's
+  layout viewport is not inside its window, so `innerWidth > outerWidth` is what
+  real phones report. The rules caught our own personas: the catalog offered 16,
+  32 and 64 GiB readings that Chromium cannot emit at the versions it claims, so
+  the rung table now lives in `fpr/device_memory.py` (0.25–8 before Chrome 147,
+  2–32 desktop and 1–8 Android after) and is read by the generator, the editor's
+  memory select, the popup's hardware bundles, the reconciler and the verifier.
+  The shipped mirror's six impossible readings are rewritten to legal rungs.
+
 - The cross-context probe reads the plugin family and `pdfViewerEnabled` in
   every document context, alongside the request headers and the `navigator`
   facts it already compared. FP-Inconsistent (ACM IMC 2025) found plugin count,

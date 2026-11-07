@@ -417,6 +417,10 @@ def main() -> int:
             len(result["checks"]) - len(failed), len(result["checks"])))
         for check in failed:
             print("  FAIL", check["name"], "expected", check["expected"], "actual", check["actual"])
+        for rule in result.get("plausibility") or []:
+            if not rule["ok"]:
+                print("  FAIL plausibility", rule["name"], "expected", rule["expected"],
+                      "observed", rule["actual"])
         ok = ok and result["passed"]
         ok = ok and observed.get("languages") == ",".join(persona["languagesZ"])
         ok = ok and observed.get("resolvedLocale") == persona["languagesZ"][0]

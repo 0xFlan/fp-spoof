@@ -20,6 +20,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
 from fpr import catalog, geo as geodata
+from fpr.device_memory import legal as memory_legal
 
 FREE = ("zOne", "zTwo", "zThree", "zFour")
 QUASI = ("deviceMemory", "hardwareConcurrency", "pixelRatio", "screenX", "screenY")
@@ -166,7 +167,15 @@ def gen(
 
     architecture = os_spec["architecture"]
     memory_choices = os_spec.get("mem") or []
-    device_memory = int(rng.choice(memory_choices)) if (memory_choices and spec["supportsDeviceMemory"]) else None
+    device_memory = None
+    if memory_choices and spec["supportsDeviceMemory"]:
+        # The catalog lists every rung Chromium can emit; this build can only
+        # emit the ones its version's bounds allow (0.25-8 before Chrome 147,
+        # wider after).  Narrow the pool before drawing rather than snapping a
+        # wrong rung afterwards, so the field stays inside the engine's table.
+        pool = [value for value in memory_choices
+                if memory_legal(value, browser, version, platform)]
+        device_memory = int(rng.choice(pool)) if pool else None
 
     gpu = rng.choice(catalog.gpus_for(platform, architecture))
     languages = list(rng.choice(catalog.locale()["languages"]))
