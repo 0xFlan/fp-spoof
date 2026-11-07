@@ -718,10 +718,9 @@ def open_session(
             cdp.close()
     except (BrowseError, WebSocketError) as exc:
         said = _log_tail(log_path)
-        try:
-            process.terminate()
-        except OSError:
-            pass
+        # Ended the way `close` ends a browser: asked to close so the profile it
+        # already opened is written, rather than signalled while it holds it.
+        _stop_browser(process.pid, port=port, timeout=3.0)
         message = "could not configure the browser: %s" % exc
         if said:
             message += " (chrome said: %s)" % said.replace("\n", " ")[:300]
@@ -1454,6 +1453,55 @@ def wait_until(name: str, until: str = "free", selector: Optional[str] = None,
     return {"ok": False, "session": name, "error": "timed out after %.0fs" % timeout, "last": last}
 
 
+def _stop_browser(pid: int, cdp_url: Optional[str] = None, port: Optional[int] = None,
+                  timeout: float = 5.0) -> Dict[str, Any]:
+    """End a browser the way quitting does, so its profile keeps what it was told.
+
+    Asked to close, Chrome writes cookies, storage and history to the profile on
+    the way out; signalled, it does not write what it had not already written.
+    Measured on this machine: a `max-age` cookie set immediately before a clean
+    close was there after reopening, and the same cookie after SIGTERM was not.
+    So the close is asked for first, over the stored debug URL or one found from
+    the port, and signals are the fallback for a browser that will not go.
+    """
+    if pid <= 0:
+        return {"exited": True, "asked": False, "signalled": None}
+    asked = False
+    url = cdp_url
+    if not url and port:
+        try:
+            url = (http_json(int(port), "/json/version") or {}).get("webSocketDebuggerUrl")
+        except (WebSocketError, OSError, ValueError):
+            url = None
+    if url:
+        try:
+            cdp = SocketCDP.connect(url, timeout=min(timeout, 5.0))
+            try:
+                cdp.call("Browser.close", timeout=min(timeout, 5.0))
+                asked = True
+            finally:
+                cdp.close()
+        except (WebSocketError, OSError):
+            asked = False
+    end = time.time() + timeout
+    while time.time() < end and _pid_alive(pid):
+        time.sleep(0.05)
+    signalled = None
+    if _pid_alive(pid):
+        for sig, wait in ((signal.SIGTERM, timeout / 2), (signal.SIGKILL, 2.0)):
+            signalled = "sigterm" if sig == signal.SIGTERM else "sigkill"
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                break
+            stop_at = time.time() + wait
+            while time.time() < stop_at and _pid_alive(pid):
+                time.sleep(0.05)
+            if not _pid_alive(pid):
+                break
+    return {"exited": not _pid_alive(pid), "asked": asked, "signalled": signalled}
+
+
 def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
     state = load_state(name)
     keeper = int(state.get("keeper_pid") or 0)
@@ -1462,25 +1510,23 @@ def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
             os.kill(keeper, signal.SIGTERM)
         except OSError:
             pass
-    try:
-        cdp = SocketCDP.connect(state["cdp"], timeout=5)
-        try:
-            cdp.call("Browser.close", timeout=5)
-        finally:
-            cdp.close()
-    except (WebSocketError, KeyError):
-        try:
-            os.kill(int(state["pid"]), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-    deadline = time.time() + 5
-    while time.time() < deadline and _pid_alive(int(state.get("pid") or 0)):
-        time.sleep(0.1)
+    stopped = _stop_browser(int(state.get("pid") or 0), state.get("cdp"),
+                            port=state.get("port"))
+    if not stopped["exited"]:
+        # The record is the only thing that can find this browser again, so a
+        # browser that ignored both the close and the signals keeps its session
+        # instead of being orphaned under a deleted name.
+        return {"ok": False, "session": name, "closed": False,
+                "error": "the browser (pid %s) did not exit; it was asked to close and then "
+                         "signalled, and its session record is kept so it can be found"
+                         % state.get("pid"),
+                "how": stopped}
     _state_path(name).unlink(missing_ok=True)
     (sessions_dir() / name / "keeper.status").unlink(missing_ok=True)
     if purge:
         shutil.rmtree(sessions_dir() / name, ignore_errors=True)
-    return {"ok": True, "session": name, "closed": True, "profile_kept": not purge}
+    return {"ok": True, "session": name, "closed": True, "profile_kept": not purge,
+            "how": stopped}
 
 
 # --------------------------------------------------------------------------

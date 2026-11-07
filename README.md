@@ -714,7 +714,7 @@ fps browse read
 fps browse restart         # new keeper for this session; the browser and its tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
 fps browse supervise       # replace keepers that die or wedge, and reopen a dead browser
-fps browse close
+fps browse close           # close the browser; it writes its profile on the way out
 ```
 
 Chrome and one small keeper process stay running: nothing listens beyond
@@ -728,7 +728,10 @@ keeper and waits for its first reading, so the session is not handed over on the
 stock browser; the keeper re-applies the persona whenever the page drifts from
 the reading it took after its last apply -- user agent, timezone, screen, viewport and pixel
 ratio -- so a cleared metrics override comes back the same way a lost user agent
-used to, and `fps browse close` stops it. `fps browse state` reports whether that
+used to, and `fps browse close` stops it by asking Chrome to close, which is when it
+writes cookies and storage to the profile; only a browser that will not close is
+signalled, and a browser that survives both keeps its session record rather than
+being orphaned under a deleted name. `fps browse state` reports whether that
 keeper is running and what it last applied, so a session whose pages are not the
 persona is visible without reading its log. `fps browse restart` replaces a keeper
 that died or never applied against the same browser and tab, so a wedged session

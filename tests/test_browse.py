@@ -9,7 +9,9 @@ import json
 import os
 import random
 import shutil
+import signal
 import subprocess
+import sys
 import time
 
 import pytest
@@ -295,3 +297,90 @@ def test_select_script_is_valid_javascript(tmp_path):
     path.write_text("const chosen = %s;\n" % (browse.SELECT_JS % ('"select"', '"x"')))
     result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+# --------------------------------------------------------------------------
+# ending a session
+# --------------------------------------------------------------------------
+
+def _child(code="import time; time.sleep(30)"):
+    """A process standing in for a browser, so these tests start none."""
+    import sys
+    return subprocess.Popen([sys.executable, "-c", code])
+
+
+def test_close_asks_the_browser_to_close_so_the_profile_keeps_its_writes(home, monkeypatch):
+    """A close request is what writes the profile; a signal is not a substitute."""
+    proc = _child()
+    calls = []
+
+    class FakeCDP:
+        def call(self, method, params=None, timeout=None):
+            calls.append(method)
+            if method == "Browser.close":
+                proc.terminate()
+            return {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(browse, "_pid_alive", lambda pid: proc.poll() is None)
+    monkeypatch.setattr(browse.SocketCDP, "connect",
+                        staticmethod(lambda url, timeout=5: FakeCDP()))
+    browse._write_state("bye", {"pid": proc.pid, "port": 1, "cdp": "ws://127.0.0.1:1/x"})
+    try:
+        result = browse.close_session("bye")
+    finally:
+        proc.wait(timeout=5)
+    assert calls == ["Browser.close"]
+    assert result["ok"] is True and result["closed"] is True
+    assert result["how"] == {"exited": True, "asked": True, "signalled": None}
+    assert not browse._state_path("bye").exists()
+
+
+def test_a_stop_that_is_not_honoured_escalates_to_sigkill(home, monkeypatch):
+    proc = _child("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)")
+    monkeypatch.setattr(browse, "_pid_alive", lambda pid: proc.poll() is None)
+    try:
+        how = browse._stop_browser(proc.pid, timeout=0.4)
+    finally:
+        proc.wait(timeout=5)
+    assert how == {"exited": True, "asked": False, "signalled": "sigkill"}
+
+
+def test_close_keeps_the_record_when_the_browser_will_not_die(home, monkeypatch):
+    monkeypatch.setattr(browse, "_stop_browser",
+                        lambda *args, **kwargs: {"exited": False, "asked": True,
+                                                 "signalled": "sigkill"})
+    browse._write_state("stuck", {"pid": os.getpid(), "port": 1, "cdp": "ws://x"})
+    result = browse.close_session("stuck")
+    assert result["ok"] is False and result["closed"] is False
+    assert str(os.getpid()) in result["error"]
+    assert browse._state_path("stuck").exists(), "the record is the only way back to it"
+    browse._state_path("stuck").unlink()
+
+
+@pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser is installed")
+def test_open_ends_a_browser_it_could_not_configure_through_the_same_close(home, monkeypatch):
+    import signal
+    from fpr.fingerprint import gen
+
+    persona = gen(random.Random(11), "chrome", "mac")
+    persona["name"] = "wonky"
+    stopped = []
+
+    def fake_stop(pid, cdp_url=None, port=None, timeout=5.0):
+        stopped.append((pid, port))
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return {"exited": True, "asked": False, "signalled": "sigkill"}
+
+    def broken(port, timeout):
+        raise browse.BrowseError("devtools never answered")
+
+    monkeypatch.setattr(browse, "_stop_browser", fake_stop)
+    monkeypatch.setattr(browse, "_wait_for_devtools", broken)
+    with pytest.raises(browse.BrowseError) as caught:
+        browse.open_session("wonky", persona, headless=True, timeout=3)
+    assert "could not configure the browser" in str(caught.value)
+    assert len(stopped) == 1 and stopped[0][0] > 0 and stopped[0][1] > 0

@@ -42,6 +42,15 @@
   A session whose proxy needed credentials is refused, not reopened blind,
   because those credentials are never written to the record.
 
+- `fps browse close` asks Chrome to close instead of signalling it, and waits for
+  it to exit, because a clean close is when the browser writes recent cookies and
+  storage to the profile: a `max-age` cookie set immediately before `close` was
+  there on reopening, and the same cookie after SIGTERM was not. Signals are now
+  the fallback for a browser that will not close, `open` ends a browser it could
+  not configure the same way, and `close` reports which path ended it in `how`. A
+  browser that survives both keeps its session record and `close` exits 1, rather
+  than leaving a running browser with no record left to find it.
+
 - `fps browse watch` blocks until the session's keeper holds a clean reading, so
   a script starts work on a page that is the persona rather than one that
   happened to load in the gap before the keeper applied. It exits 1 with the

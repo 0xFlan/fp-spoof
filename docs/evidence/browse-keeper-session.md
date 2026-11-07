@@ -151,9 +151,31 @@ close: exit 0, no launcher.keeper processes left
 ```
 
 The session comes back with its persona and its last URL. The cookie and the
-localStorage entry did not come back: they were set three seconds before the kill,
-Chrome had not written them to the profile, and a browser killed with SIGKILL does
-not flush. The profile directory is the same one, so what it had already committed
-is still there; writes it never committed are lost with it, exactly as they would
-be in any browser crash. The tabs are gone either way, which is why the reopen
-navigates to the last URL instead of restoring a window.
+localStorage entry did not: the cookie had no expiry, which makes it a session
+cookie, and Chrome keeps those in memory only, so no shutdown of any kind would
+have written it to the profile. The localStorage entry went with the SIGKILL,
+which does not flush. The profile directory is the same one, so what Chrome had
+already written to it is still there. The tabs are gone either way, which is why
+the reopen navigates to the last URL instead of restoring a window.
+
+### What a clean close keeps, and what a signal does not
+
+Each row: `open` headless, one `eval` that sets a cookie and a localStorage entry,
+the shutdown named in the row with no pause, then `open` the same session on the
+same profile and read the page back.
+
+| shutdown | cookie | localStorage | browser alive after |
+| --- | --- | --- | --- |
+| `fps browse close` (asks Chrome to close) | `durable=1` kept | `yes` kept | no |
+| SIGTERM to the browser pid | lost | `yes` kept | no |
+| SIGKILL to the browser pid | lost | lost | no |
+| `fps browse close`, cookie with no expiry | not stored at all | `yes` kept | no |
+
+The cookie in the first three rows had `max-age=3600`. A cookie with no expiry is a
+session cookie, and Chrome never writes those to the profile, which is why the
+reopen above lost its cookie however long it waited: that was the cookie, not the
+shutdown. What the table does show is that the difference between a clean close and
+a signal is real -- asking Chrome to close kept a cookie set immediately before it,
+and SIGTERM and SIGKILL did not -- so `close` asks first and signals only a browser
+that will not go, `open` ends a browser it could not configure the same way, and
+the result's `how` says which path ended it (`asked`, `signalled`, `exited`).
