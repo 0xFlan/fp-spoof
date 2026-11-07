@@ -27,6 +27,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -94,6 +95,74 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _keeper_alive(state: Dict[str, Any]) -> bool:
+    """Whether the process holding this session's persona is still running."""
+    return _pid_alive(int(state.get("keeper_pid") or 0))
+
+
+def _start_keeper(name: str) -> Optional[int]:
+    """Start the process that keeps the persona applied between commands.
+
+    Emulation belongs to the session that sent it, so a command's overrides go
+    away with its socket and a page computing afterwards reads the stock
+    browser.  The keeper holds one session open for the life of the browser, and
+    ``launcher/keeper.py`` explains why there is exactly one holder.
+    """
+    root = Path(__file__).resolve().parents[1]
+    directory = sessions_dir() / name
+    directory.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = str(root) + (os.pathsep + existing if existing else "")
+    log = open(directory / "keeper.log", "ab")
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "launcher.keeper", name],
+            cwd=str(root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            # Detached: it has to outlive the command that started the session.
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    finally:
+        log.close()
+    return process.pid
+
+
+def _persona_visible(cdp: SocketCDP, persona: Dict[str, Any], timeout: float = 0.0) -> bool:
+    """Whether the page already reports this persona's user agent."""
+    expected = persona.get("ua")
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        try:
+            if cdp.evaluate("navigator.userAgent") == expected:
+                return True
+        except (WebSocketError, LaunchError):
+            return False
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _apply_here(cdp: SocketCDP, persona: Dict[str, Any]) -> None:
+    """Apply the persona on this command's own session, workers included."""
+    try:
+        apply_persona_overrides(lambda method, params: cdp.call(method, params),
+                                persona, patch_source(persona))
+    except (LaunchError, WebSocketError) as exc:
+        raise BrowseError("cannot apply the persona to this session: %s" % exc) from exc
+    # Chrome starts a service worker in a target of its own, where neither the
+    # new-document script nor the page's emulation reaches.  Hold each worker at
+    # its first line until it has the persona, then resume it.
+    workers = WorkerTargets(cdp, persona, lambda: cdp.evaluate(SOURCES_JS))
+    workers.install()
+    cdp.workers = workers
 
 
 def load_state(name: str) -> Dict[str, Any]:
@@ -334,6 +403,12 @@ def open_session(
         # the persona store, and without proxy credentials ever being written.
         "persona_values": redact_persona(persona),
     }
+    keeper = _start_keeper(name)
+    if keeper:
+        # One holder for the whole session: every later command attaches to a
+        # page that still reports the persona, and code the page runs after a
+        # command returns is measured with the persona applied.
+        state["keeper_pid"] = keeper
     _write_state(name, state)
     return {
         "ok": True,
@@ -372,18 +447,32 @@ def _connect(name: str) -> Tuple[SocketCDP, Dict[str, Any]]:
     # documents this command creates.
     persona_values = state.get("persona_values") or {}
     if persona_values:
-        try:
-            apply_persona_overrides(lambda method, params: cdp.call(method, params),
-                                    persona_values, patch_source(persona_values))
-        except (LaunchError, WebSocketError) as exc:
-            cdp.close()
-            raise BrowseError("cannot apply the persona to session %r: %s" % (name, exc)) from exc
-        # Chrome starts a service worker in a target of its own, where neither
-        # the new-document script nor the page's emulation reaches.  Hold each
-        # worker at its first line until it has the persona, then resume it.
-        workers = WorkerTargets(cdp, persona_values, lambda: cdp.evaluate(SOURCES_JS))
-        workers.install()
-        cdp.workers = workers
+        if _keeper_alive(state):
+            # The keeper holds the persona for the whole session, so this
+            # command attaches and acts instead of applying a second copy:
+            # Chrome rejects a second locale override outright, and the
+            # keeper's worker installer already covers workers created while
+            # no command is open.  If it has not landed its calls yet, give it
+            # a moment -- then apply here rather than read a stock browser.
+            if not _persona_visible(cdp, persona_values, timeout=3.0):
+                try:
+                    _apply_here(cdp, persona_values)
+                except BrowseError:
+                    cdp.close()
+                    raise
+        else:
+            # No keeper (an older session, or one that died): behave as before
+            # for this command, and start a keeper so the page is not left on
+            # the stock browser when this socket closes.
+            try:
+                _apply_here(cdp, persona_values)
+            except BrowseError:
+                cdp.close()
+                raise
+            pid = _start_keeper(name)
+            if pid:
+                state["keeper_pid"] = pid
+                _write_state(name, state)
     return cdp, state
 
 
@@ -1002,6 +1091,12 @@ def wait_until(name: str, until: str = "free", selector: Optional[str] = None,
 
 def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
     state = load_state(name)
+    keeper = int(state.get("keeper_pid") or 0)
+    if keeper:
+        try:
+            os.kill(keeper, signal.SIGTERM)
+        except OSError:
+            pass
     try:
         cdp = SocketCDP.connect(state["cdp"], timeout=5)
         try:

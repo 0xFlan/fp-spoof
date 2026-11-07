@@ -186,6 +186,9 @@ Two measurements that were wrong on the way here, kept so they are not repeated:
   on the command line returned the same four candidates as without it, so on an
   unmanaged Chrome 156 the switch changes nothing.
 
-The remaining difference is hardware: the worker block names the physical GPU
-(`Apple M4`) where the page frame holds the persona's M2. That mismatch is still
-open.
+The GPU difference recorded here as open is closed. The reading above no longer
+contains `Apple M4` anywhere: the WebGL block lists
+`ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)`, and a
+worker's `getParameter(37445)`/`getParameter(37446)` returns the persona's vendor
+and renderer as well. The worker probe used a page-created worker, whose body is
+serialised from the same `workerContext` a service-worker target runs.

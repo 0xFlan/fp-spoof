@@ -714,9 +714,16 @@ fps browse read
 fps browse close
 ```
 
-Only Chrome stays running: there is no daemon of ours, nothing listening beyond
-loopback, and no protocol version to maintain. Each command attaches, does one
-thing and exits, so an agent loops on ordinary shell calls. A challenge page
+Chrome and one small keeper process stay running: nothing listens beyond
+loopback, and there is no protocol version to maintain. Each command attaches,
+does one thing and exits, so an agent loops on ordinary shell calls. The keeper
+is what makes the persona outlive the command. Emulation belongs to the session
+that sent it, so when a command's socket closed the page went back to the stock
+browser: a fingerprint check on a timer, a worker started late, or a promise that
+resolved afterwards was measured as stock Chrome. `fps browse open` starts the
+keeper, it puts the persona back whenever the page stops reporting it, and
+`fps browse close` stops it. Commands then attach and act without applying a
+second copy, because Chrome allows one locale override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move
 is -- the window is visible, so a person clears it and
 `fps browse wait --until free` carries on. Nothing here claims to solve a
@@ -980,7 +987,7 @@ and the path that sets it, so a persona's story can be checked end to end.
 | TLS ClientHello (JA3/JA4) | the local bridge, when it runs | `fps launch --tls` |
 | HTTP/2 settings, TCP, installed browser version | Chrome itself | the installed browser |
 | Fonts, `BatteryManager`, GPU timing | the host machine | the host machine |
-| A page's own service worker, shared worker | the persona | a content script cannot enter one; the launcher holds each worker at its first line, applies the persona and resumes it |
+| A page's own service worker, shared worker | the persona, GPU included | a content script cannot enter one; the launcher holds each worker at its first line, applies the persona and resumes it |
 
 - **WebRTC:** the guard removes every candidate that carries an address, public
   or private, and keeps relay candidates. The browser-level switch does nothing

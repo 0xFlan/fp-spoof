@@ -79,6 +79,21 @@ def test_patch_script_exposes_the_apply_hook():
         assert field in source, field
 
 
+def test_the_worker_body_answers_the_gpu_queries_from_the_persona():
+    """A worker's WebGL is the same interface; it must not report the host GPU.
+
+    CreepJS read `ANGLE Metal Renderer: Apple M4` in its worker block while the
+    page frame held the persona's M2, because the serialised worker body patched
+    navigator, time and canvas but not the two unmasked adapter queries.
+    """
+    source = (EXTENSION / "src" / "patch.js").read_text()
+    start = source.index("function workerContext(")
+    body = source[start:source.index("function installWorkerShim(")]
+    assert "webglVendor" in body and "webglRenderer" in body
+    assert "37445" in body and "37446" in body
+    assert "WebGL2RenderingContext" in body, "WebGL2 answers the same queries"
+
+
 def test_personas_mirror_is_valid_json():
     payload = json.loads((EXTENSION / "personas.json").read_text())
     assert set(payload) >= {"default", "personas"}

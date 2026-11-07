@@ -615,6 +615,22 @@ throw e;
 };
 });
 }
+// A worker's WebGL is the same interface on an OffscreenCanvas, so the two
+// unmasked queries a GPU block reads have to answer from the persona here too.
+// CreepJS read the physical adapter (`ANGLE Metal Renderer: Apple M4`) in its
+// worker block while the page frame held the persona's M2, which is this gap.
+var glVendor = persona.webglVendor || '';
+var glRenderer = persona.webglRenderer || '';
+[scope.WebGLRenderingContext, scope.WebGL2RenderingContext].forEach(function (ctor) {
+if (!ctor) return;
+wrapMethod(ctor.prototype, 'getParameter', function (original) {
+return function getParameter(parameter) {
+if (parameter === 37445) return glVendor;
+if (parameter === 37446) return glRenderer;
+return original.call(this, parameter);
+};
+});
+});
 scope.__FPS_APPLIED__ = persona.seed;
 }
 function installWorkerShim(persona, hide) {

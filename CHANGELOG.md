@@ -2,6 +2,26 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- A browsing session keeps the persona between commands. Emulation belongs to
+  the CDP session that sent it, so `fps browse` used to revert to the stock
+  browser the moment a command returned: a page computing on a timer, a worker
+  started late, or a promise resolving afterwards was measured as stock Chrome
+  even though every command reported success. `browse open` now starts a small
+  keeper process that holds one session for the life of the browser, re-applies
+  the persona whenever the page stops reporting it, and keeps the worker
+  installer running, so a service worker that starts while nothing else is
+  attached is configured too. Commands attach and act without applying, because
+  Chrome rejects a second locale override outright ("Another locale override is
+  already in effect"). `fps browse close` stops the keeper.
+
+- A worker's WebGL now answers from the persona. The serialised worker body
+  patched navigator, time and canvas, but not the two unmasked adapter queries,
+  so creepjs read the physical adapter (`ANGLE Metal Renderer: Apple M4`) in its
+  worker block while the page frame held the persona's M2. Both
+  `WebGLRenderingContext` and `WebGL2RenderingContext` now return the persona's
+  vendor and renderer for parameters 37445 and 37446, the same pair the page
+  patch overrides.
+
 - A service worker or shared worker now gets the persona before it runs.
   `patch.js` wraps the page's `Worker` and `SharedWorker` constructors, which
   covers a worker the page creates, but the browser starts a service worker

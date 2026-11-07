@@ -1,0 +1,167 @@
+"""Hold a browsing session's persona between commands.
+
+``fps browse`` runs one command per process, and CDP emulation belongs to the
+session that sent it: when a command's socket closes, the page goes back to the
+stock browser.  A page that computes after the command returned -- a fingerprint
+test on a timer, a worker started late, a request whose promise resolves later --
+was therefore measured as stock Chrome while every command reported success.
+
+This module is the holder.  ``browse open`` starts it as a detached process, so
+it outlives the command that created the session.  It attaches to the page,
+applies the persona, installs the worker coverage, and re-applies whenever the
+page stops reporting the persona -- which is what a page sees after a command's
+override went away.
+
+Commands attach and act without applying anything themselves.  Chrome allows one
+locale override per target at a time: a second session's
+``Emulation.setLocaleOverride`` is rejected with "Another locale override is
+already in effect", so two holders cannot coexist.  One keeper, held for the
+whole session, is the way to have the persona survive the command.
+
+A tab that navigates keeps the override: it belongs to the target, not the
+document.  A worker that starts while nothing else is attached is paused and
+configured by the installer this keeper owns, so it does not have to wait for
+the next command either.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from launcher.cdp import CDPError
+from launcher.ws import SocketCDP, WebSocketError, http_json
+
+# What the page reports when the persona is not applied to it.
+CHECK_JS = "navigator.userAgent"
+
+
+class Keeper:
+    """Keep one page reporting the persona, and keep its workers covered."""
+
+    def __init__(self, cdp: Any, persona: Dict[str, Any], source: str,
+                 interval: float = 0.5,
+                 apply: Optional[Callable[[], Any]] = None) -> None:
+        from launcher.worker_targets import WorkerTargets
+
+        self.cdp = cdp
+        self.persona = persona
+        self.source = source
+        self.interval = interval
+        self.applied = False
+        self._apply = apply or self._send_apply
+        self._next_check = 0.0
+        self.workers = WorkerTargets(cdp, persona, self.sources)
+
+    # -- the two halves ----------------------------------------------------
+
+    def sources(self) -> Any:
+        from launcher.worker_targets import SOURCES_JS
+
+        try:
+            return self.cdp.evaluate(SOURCES_JS)
+        except (CDPError, WebSocketError):
+            return None
+
+    def _send_apply(self) -> None:
+        from launcher.launch import apply_persona_overrides
+
+        apply_persona_overrides(lambda method, params: self.cdp.call(method, params),
+                                self.persona, self.source)
+
+    # -- what a tick does --------------------------------------------------
+
+    def install(self) -> int:
+        """Configure workers, then put the persona on the page."""
+        configured = self.workers.install()
+        self.restore()
+        return configured
+
+    def matches(self) -> bool:
+        try:
+            return self.cdp.evaluate(CHECK_JS) == self.persona.get("ua")
+        except (CDPError, WebSocketError):
+            return False
+
+    def restore(self) -> bool:
+        try:
+            self._apply()
+        except (CDPError, WebSocketError):
+            # Most likely a command's session is holding the locale override at
+            # this instant.  Nothing is wrong with the keeper; try next tick.
+            return False
+        self.applied = True
+        return True
+
+    def tick(self, now: Optional[float] = None) -> bool:
+        """Pump worker targets, and re-apply if the page lost the persona."""
+        self.workers.pump(budget=0.2)
+        now = time.time() if now is None else now
+        if self.applied:
+            if now < self._next_check:
+                return False
+            self._next_check = now + self.interval
+            if self.matches():
+                return False
+        return self.restore()
+
+    def run(self, alive: Callable[[], bool], sleep: float = 0.05) -> None:
+        while alive():
+            self.tick()
+            time.sleep(sleep)
+
+
+# --------------------------------------------------------------------------
+# process
+# --------------------------------------------------------------------------
+
+def attach(state: Dict[str, Any]) -> SocketCDP:
+    """Connect to the page of a running session."""
+    from launcher import browse
+
+    targets = http_json(int(state["port"]), "/json/list")
+    page = None
+    if state.get("target"):
+        page = next((entry for entry in targets if entry.get("id") == state["target"]), None)
+    page = page or next((entry for entry in targets if entry.get("type") == "page"), None)
+    if page is None:
+        raise browse.BrowseError("session %r has no open page" % state.get("session"))
+    return SocketCDP.connect(page["webSocketDebuggerUrl"])
+
+
+def main(argv: Optional[list] = None) -> int:
+    from launcher import browse
+    from launcher.launch import LaunchError, patch_source
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        print("usage: python -m launcher.keeper SESSION", file=sys.stderr)
+        return 2
+    name = argv[0]
+    try:
+        state = browse.load_state(name)
+        persona = state.get("persona_values") or {}
+        if not persona:
+            print("keeper: session %r holds no persona values" % name, file=sys.stderr)
+            return 3
+        cdp = attach(state)
+    except (browse.BrowseError, WebSocketError, LaunchError) as exc:
+        print("keeper: %s" % exc, file=sys.stderr)
+        return 1
+
+    pid = int(state.get("pid") or 0)
+    try:
+        keeper = Keeper(cdp, persona, patch_source(persona))
+        keeper.install()
+        keeper.run(lambda: browse._pid_alive(pid))
+    except (CDPError, WebSocketError, KeyboardInterrupt):
+        return 0
+    finally:
+        cdp.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
