@@ -1,0 +1,39 @@
+# A browsing session's keeper, measured in a headful window
+
+A `fps browse` session runs one command per process. Emulation belongs to the
+CDP session that sent it, so before the keeper existed a page that computed
+after a command returned read the stock browser. This reading was taken after
+the keeper and its drift check landed, on a headful Chrome whose window was
+resized to 1100x700 while the persona's screen is 1600x900, so the emulated
+viewport cannot be confused with the real window.
+
+- when: 2026-11-07, 11:25 PST (19:25Z)
+- browser: Chrome/156.0.8078.81
+- persona: `safari-mac-0000` (screen 1600x900, timezone America/Denver)
+- session: `fps browse open --session kheadful --persona safari-mac-0000`,
+  then one attach-read-close per line, as a command does
+
+```
+real window (CDP bounds)                 {"width": 1100, "height": 700}
+page keeps the persona                   {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1600,900],"prelude":"object"}
+timer fired, nothing attached            "{\"ua\":\"ecko) Version/18.0 Safari/605.1.15\",\"tz\":\"America/Denver\",\"screen\":[1600,900],\"avail\":[1600,875],\"inner\":[1600,900],\"prelude\":\"object\"}"
+after navigate + command close           {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1600,900],"prelude":"object"}
+a second session takes viewport          {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1200,800],"prelude":"object"}
+still open, +1.2s                        {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1200,800],"prelude":"object"}
+its socket closed, +0.5s                 {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1600,900],"prelude":"object"}
++1.5s, fresh command                     {"ua":"ecko) Version/18.0 Safari/605.1.15","tz":"America/Denver","screen":[1600,900],"avail":[1600,875],"inner":[1600,900],"prelude":"object"}
+fps browse state -> keeper               {"running": true, "pid": 76958, "applied_at": "2026-11-07T19:25:00Z", "held": {"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", "tz": "America/Denver", "screen": [1600, 900], "avail": [1600, 875], "inner": [1600, 900], "dpr": 1}, "error": null}
+```
+
+`Browser.setWindowBounds` set the real window to 1100x700; the page still
+reads `inner 1600x900` and `avail 1600x875`, which is the emulated viewport and
+screen, not the window. Earlier runs where the persona was lost read
+`screen [800, 600]` and a `HeadlessChrome/156` user agent; neither appears here.
+
+The timer set by one command fired two seconds after that command's socket
+closed, with nothing attached to the browser, and captured the persona. After a
+navigation and after a second session's metrics override went away, the page
+read the persona again.
+
+The last line is the same session as `fps browse state` reports it: the keeper
+process, when it last applied, the reading it holds, and `error: null`.

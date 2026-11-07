@@ -24,6 +24,11 @@
   so window and screen metrics survive a closed command the way the user agent
   does.
 
+- `fps browse state` reports each session's keeper: whether it is running, when
+  it last applied, the reading it holds, and the last error when an apply keeps
+  being rejected. Every failure used to be swallowed, so a session whose pages
+  had quietly gone back to the stock browser looked exactly like a working one.
+
 - A worker's WebGL now answers from the persona. The serialised worker body
   patched navigator, time and canvas, but not the two unmasked adapter queries,
   so creepjs read the physical adapter (`ANGLE Metal Renderer: Apple M4`) in its

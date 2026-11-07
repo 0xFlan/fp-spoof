@@ -724,7 +724,9 @@ resolved afterwards was measured as stock Chrome. `fps browse open` starts the
 keeper, which re-applies the persona whenever the page drifts from the reading
 it took after its last apply -- user agent, timezone, screen, viewport and pixel
 ratio -- so a cleared metrics override comes back the same way a lost user agent
-used to, and `fps browse close` stops it. Commands then attach and act without
+used to, and `fps browse close` stops it. `fps browse state` reports whether that
+keeper is running and what it last applied, so a session whose pages are not the
+persona is visible without reading its log. Commands then attach and act without
 applying a second copy, because Chrome allows one locale override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move
 is -- the window is visible, so a person clears it and

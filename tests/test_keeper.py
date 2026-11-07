@@ -158,6 +158,28 @@ def test_a_worker_target_is_configured_while_the_keeper_runs():
                for call in cdp.calls)
 
 
+def test_the_heartbeat_says_what_was_applied_and_what_failed():
+    beats = []
+    cdp = FakeCDP(fail={"Emulation.setLocaleOverride"})
+    k = keeper.Keeper(cdp, PERSONA, "x")
+    k.heartbeat = beats.append
+    k.install()
+    # Nothing landed: no apply time, no reading, and the reason is recorded.
+    assert beats and beats[-1]["error"]
+    assert beats[-1]["applied_at"] is None
+    assert beats[-1]["held"] is None
+    cdp.fail.clear()
+    assert k.tick(now=1.0) is True
+    assert beats[-1]["applied_at"]
+    assert beats[-1]["error"] is None
+    assert beats[-1]["held"]["inner"] == [1600, 813]
+
+
+def test_a_session_without_a_live_keeper_reports_that(home):
+    assert browse.keeper_report("gone", {"keeper_pid": 999999}) == {
+        "running": False, "pid": 999999}
+
+
 def test_a_command_knows_whether_a_keeper_holds_the_session():
     import os
 
@@ -190,6 +212,18 @@ def test_the_keeper_holds_the_persona_for_code_that_runs_after_a_command(home):
         # `open` reported success.
         assert browse._keeper_alive(browse.load_state("hold")), \
             "the keeper has to be running by the time open returns"
+
+        # And `state` can show it without opening the log: the heartbeat names
+        # when the persona landed and the reading it holds.
+        deadline = time.time() + 5
+        report = browse.keeper_report("hold", browse.load_state("hold"))
+        while time.time() < deadline and not report.get("held"):
+            time.sleep(0.2)
+            report = browse.keeper_report("hold", browse.load_state("hold"))
+        assert report["running"] is True, report
+        assert report["applied_at"], report
+        assert report["error"] is None, report
+        assert report["held"]["inner"][0] > 0, report
 
         browse.evaluate(
             "hold",

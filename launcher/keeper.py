@@ -27,6 +27,7 @@ the next command either.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -65,6 +66,10 @@ class Keeper:
         # The reading the page gave after the last successful apply.  Drift from
         # it is what "the persona is gone" means, whatever part went missing.
         self.held: Optional[Dict[str, Any]] = None
+        self.applied_at: Optional[str] = None
+        # Called with what happened, so `fps browse state` can show a session
+        # whose keeper is alive but has never managed to apply the persona.
+        self.heartbeat: Optional[Callable[[Dict[str, Any]], None]] = None
         self._apply = apply or self._send_apply
         self._next_check = 0.0
         self._last_error: Optional[str] = None
@@ -131,6 +136,7 @@ class Keeper:
             if message != self._last_error:
                 self._last_error = message
                 print("keeper: apply failed, retrying: %s" % message, file=sys.stderr)
+            self._beat(message)
             return False
         self._last_error = None
         # Record what the page says with the persona in place, so the next tick
@@ -139,7 +145,15 @@ class Keeper:
         if reading is not None:
             self.held = reading
         self.applied = True
+        self.applied_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self._beat(None)
         return True
+
+    def _beat(self, error: Optional[str]) -> None:
+        """Write down this tick's outcome, if anyone is listening."""
+        if self.heartbeat is not None:
+            self.heartbeat({"applied_at": self.applied_at, "held": self.held,
+                            "error": error})
 
     def tick(self, now: Optional[float] = None) -> bool:
         """Pump worker targets, and re-apply if the page lost the persona."""
@@ -162,6 +176,24 @@ class Keeper:
 # --------------------------------------------------------------------------
 # process
 # --------------------------------------------------------------------------
+
+def write_heartbeat(name: str, payload: Dict[str, Any]) -> None:
+    """Record what the keeper last did, where the next command can read it.
+
+    The file is not named ``.json`` because ``list_sessions`` scans that suffix
+    for session state; a heartbeat is about a session, not one of them.
+    """
+    from launcher import browse
+
+    path = browse.sessions_dir() / name / "keeper.status"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name("keeper.status.tmp")
+        temporary.write_text(json.dumps(payload, indent=2, default=str))
+        temporary.replace(path)
+    except OSError:
+        pass
+
 
 def attach(state: Dict[str, Any]) -> SocketCDP:
     """Connect to the page of a running session."""
@@ -200,6 +232,8 @@ def main(argv: Optional[list] = None) -> int:
     pid = int(state.get("pid") or 0)
     try:
         keeper = Keeper(cdp, persona, patch_source(persona))
+        keeper.heartbeat = lambda payload: write_heartbeat(
+            name, dict(payload, pid=os.getpid()))
         keeper.install()
         keeper.run(lambda: browse._pid_alive(pid))
     except (CDPError, WebSocketError, KeyboardInterrupt):

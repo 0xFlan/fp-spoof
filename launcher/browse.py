@@ -181,6 +181,31 @@ def load_state(name: str) -> Dict[str, Any]:
     return state
 
 
+def keeper_report(name: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    """Whether this session's keeper is running, and what it last applied.
+
+    A keeper that cannot apply -- another session holding the locale override,
+    a page that keeps losing the persona -- used to be indistinguishable from
+    one that is working, because every failure was swallowed.  The heartbeat it
+    writes lets `fps browse state` show the difference: ``running`` with an
+    ``error`` is a session whose pages are not the persona right now.
+    """
+    running = _keeper_alive(state)
+    report: Dict[str, Any] = {"running": running,
+                              "pid": int(state.get("keeper_pid") or 0) or None}
+    if not running:
+        return report
+    try:
+        data = json.loads((sessions_dir() / name / "keeper.status").read_text())
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        report["applied_at"] = data.get("applied_at")
+        report["held"] = data.get("held")
+        report["error"] = data.get("error")
+    return report
+
+
 def list_sessions() -> List[Dict[str, Any]]:
     """Every session whose browser is still alive; dead state files are removed."""
     found: List[Dict[str, Any]] = []
@@ -201,6 +226,7 @@ def list_sessions() -> List[Dict[str, Any]]:
             "headless": state.get("headless"),
             "started": state.get("started"),
             "url": state.get("last_url"),
+            "keeper": keeper_report(path.stem, state),
         })
     return found
 
@@ -1119,6 +1145,7 @@ def close_session(name: str, purge: bool = False) -> Dict[str, Any]:
     while time.time() < deadline and _pid_alive(int(state.get("pid") or 0)):
         time.sleep(0.1)
     _state_path(name).unlink(missing_ok=True)
+    (sessions_dir() / name / "keeper.status").unlink(missing_ok=True)
     if purge:
         shutil.rmtree(sessions_dir() / name, ignore_errors=True)
     return {"ok": True, "session": name, "closed": True, "profile_kept": not purge}
