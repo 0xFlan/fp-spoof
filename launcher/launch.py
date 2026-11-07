@@ -78,7 +78,32 @@ def patch_source(persona: Dict[str, Any]) -> str:
     return "window.__FPS_PERSONA__ = %s;\n%s" % (payload, patch.read_text(encoding="utf-8"))
 
 
-def user_agent_metadata(persona: Dict[str, Any]) -> Dict[str, Any]:
+HINT_BROWSERS = ("chrome", "edge")
+
+
+def sends_client_hints(persona: Optional[Dict[str, Any]]) -> bool:
+    """Whether the persona's engine sends ``sec-ch-ua*`` client hints.
+
+    Client hints are a Chromium feature. Safari and Firefox send none and expose
+    no ``navigator.userAgentData``, so a persona claiming either engine must not
+    carry Chromium's hints -- the extension keeps the same rule in
+    ``extension/src/hints.js``.
+    """
+    return str((persona or {}).get("browser") or "") in HINT_BROWSERS
+
+
+def user_agent_metadata(persona: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Chrome's user-agent metadata for ``persona``, or ``None`` for no hints.
+
+    Chrome derives every ``sec-ch-ua*`` request header and the
+    ``navigator.userAgentData`` values from this object. The protocol rejects
+    ``null`` for it, so the way to send no hints is to leave the parameter out:
+    an empty object still produced ``sec-ch-ua: ""`` beside a real
+    ``sec-ch-ua-platform: "macOS"``, which is Chromium telling a server it is
+    Chromium under a Safari user agent.
+    """
+    if not sends_client_hints(persona):
+        return None
     uad = persona.get("userAgentData") or {}
     version = str(persona.get("version") or "")
     brands = [{"brand": b.get("brand", ""), "version": str(b.get("version", ""))} for b in uad.get("brands") or []]
@@ -104,15 +129,15 @@ def apply_persona_overrides(send, persona: Dict[str, Any], source: str,
     client, a browsing session passes its socket, so both apply the same values
     from the same place instead of two copies of the same list.
     """
-    send(
-        "Emulation.setUserAgentOverride",
-        {
-            "userAgent": persona.get("ua") or "",
-            "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
-            "platform": persona.get("platformKey") or "Win32",
-            "userAgentMetadata": user_agent_metadata(persona),
-        },
-    )
+    override: Dict[str, Any] = {
+        "userAgent": persona.get("ua") or "",
+        "acceptLanguage": ",".join(persona.get("languagesZ") or ["en-US"]),
+        "platform": persona.get("platformKey") or "Win32",
+    }
+    metadata = user_agent_metadata(persona)
+    if metadata is not None:
+        override["userAgentMetadata"] = metadata
+    send("Emulation.setUserAgentOverride", override)
     send(
         "Emulation.setDeviceMetricsOverride",
         {
@@ -841,7 +866,7 @@ def verify_persona(
     # ``navigator.userAgentData``. A Safari or Firefox persona has neither, so
     # absence is what gets asserted; asserting it is what catches this Chrome's
     # own hint left behind.
-    expects_hints = str(persona.get("browser")) in ("chrome", "edge")
+    expects_hints = sends_client_hints(persona)
 
     brand_string = ",".join("%s/%s" % (b.get("brand"), b.get("version")) for b in uad.get("brands") or [])
     if brand_string and expects_hints:
@@ -860,7 +885,9 @@ def verify_persona(
     checks.append(_check(
         "sec-ch-ua header",
         "present" if expects_hints else "absent",
-        "present" if headers.get("sec-ch-ua") else "absent",
+        # Presence by name, not by value: an empty brand list still made Chrome
+        # send `sec-ch-ua: ""`, which a truthiness test read as absent.
+        "present" if "sec-ch-ua" in headers else "absent",
     ))
     if expects_hints and headers.get("sec-ch-ua") and uad.get("brands"):
         brands = uad["brands"]
@@ -875,6 +902,8 @@ def verify_persona(
             "absent",
             "absent" if not observed.get("uadPresent") else "present",
         ))
+        leaked = sorted(name for name in headers if name.startswith("sec-ch-"))
+        checks.append(_check("sec-ch-ua* headers", "absent", ", ".join(leaked) or "absent"))
 
     # Deterministic canvas noise: same persona must yield the same pixels on
     # repeated reads and across reloads.
@@ -919,6 +948,7 @@ def verify_persona(
         "checks": checks,
         "plausibility": plausible,
         "observed": observed,
-        "headers": {k: v for k, v in headers.items() if k in ("user-agent", "sec-ch-ua", "accept-language")},
+        "headers": {k: v for k, v in headers.items()
+                    if k.startswith("sec-ch-") or k in ("user-agent", "accept-language")},
         "passed": all(c["ok"] for c in checks) and all(row["ok"] for row in plausible),
     }

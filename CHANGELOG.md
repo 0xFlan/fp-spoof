@@ -2,6 +2,19 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- The launcher's own CDP path stops sending Chromium's client hints for a
+  Safari persona. Chrome derives every `sec-ch-ua*` header from the
+  `userAgentMetadata` handed to `Emulation.setUserAgentOverride`; a Safari
+  persona supplied an empty brand list, so Chrome sent `sec-ch-ua: ""` beside a
+  real `sec-ch-ua-platform: "macOS"` and `sec-ch-ua-mobile: ?0` -- Chromium
+  announcing itself under a Safari user agent on the first request. The
+  protocol rejects `null` for that parameter and an empty object is not enough,
+  so `user_agent_metadata()` returns nothing for a persona whose engine sends
+  no hints and the parameter is left out entirely; the override then sends no
+  hints and exposes no `navigator.userAgentData`. `fps verify` also compares
+  the header by name instead of by value, because an empty `sec-ch-ua` counted
+  as absent, and it names every `sec-ch-ua*` header that still arrives.
+
 - A Safari or Firefox persona now sends no client hints, in the header and in
   JavaScript. The extension used to build `sec-ch-ua` from a Safari persona's
   empty brand list and get `Chromium/131`; it set that on every request and

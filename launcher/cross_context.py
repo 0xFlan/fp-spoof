@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fpr.fingerprint import gen
-from launcher.launch import LaunchError, chrome_path, launch
+from launcher.launch import LaunchError, chrome_path, launch, sends_client_hints
 
 UTC = timezone.utc
 PROBE_DATE = datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC)
@@ -501,7 +501,7 @@ def expected_values(persona: Dict[str, Any]) -> Dict[str, Any]:
     brands = ["%s/%s" % (item.get("brand"), item.get("version")) for item in uad.get("brands") or []]
     # A persona whose engine implements no client hints expects none, in the
     # header and in JavaScript, so the rows compare absence as a value.
-    sends = str(persona.get("browser")) in ("chrome", "edge")
+    sends = sends_client_hints(persona)
     return {
         "ua": persona.get("ua"),
         "platform": persona.get("platformKey"),

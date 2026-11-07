@@ -481,7 +481,7 @@ FPSPOOF_CHROME="/path/to/Brave Browser" fps launch chrome-windows-0000
 | Worker and frame contexts | dedicated/shared workers and about:blank/srcdoc frames | dedicated/shared workers and about:blank/srcdoc frames |
 | `navigator.userAgentData` in JavaScript | yes; absent for a Safari or Firefox persona | yes |
 | HTTP `User-Agent` header | yes (DNR) | yes (CDP) |
-| HTTP `sec-ch-ua*` headers | yes (DNR); removed for a Safari or Firefox persona | yes (CDP) |
+| HTTP `sec-ch-ua*` headers | yes (DNR); removed for a Safari or Firefox persona | yes (CDP); none for a Safari or Firefox persona |
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
 | TLS, JA3/JA4 fingerprint | with `fps launch --tls --extension` | optional local uTLS bridge (`--tls`) |
@@ -510,8 +510,10 @@ fps verify --browser safari --platform mac --json
 ```
 
 Each check reads a live value from the browser. A local HTTP server captures the
-`User-Agent` and `sec-ch-ua` headers. Canvas is checked twice, then again after
-a reload. A second persona is launched to prove that the noise differs between
+`User-Agent` and `sec-ch-ua` headers. For a persona whose engine sends no client
+hints — Safari, Firefox — the run also proves that no `sec-ch-ua*` header
+arrives at all, rather than accepting an empty one. Canvas is checked twice,
+then again after a reload. A second persona is launched to prove that the noise differs between
 identities. Audio is checked the same way. The resolved `Intl` locale is also
 compared.
 
