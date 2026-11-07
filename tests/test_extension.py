@@ -278,6 +278,15 @@ assert(!rules.some((rule) => rule.operation === 'remove'), 'a Chromium persona r
   });
   assert(plan.length === HINT_HEADERS.length + 2, browser + ' must carry no invented hint');
 });
+
+// Chromium's other hints are sent on a site's opt-in, so a browserleaks reading
+// of a Safari persona still carried them after the identity trio was removed.
+['sec-ch-prefers-color-scheme', 'sec-ch-prefers-reduced-motion',
+ 'sec-ch-prefers-reduced-transparency', 'sec-ch-viewport-width',
+ 'sec-ch-viewport-height', 'sec-ch-dpr', 'sec-ch-device-memory',
+ 'viewport-width', 'dpr', 'device-memory', 'rtt', 'downlink', 'ect']
+  .forEach((header) => assert(HINT_HEADERS.indexOf(header) >= 0,
+    'the opt-in hint ' + header + ' must be removed too'));
 console.log('ok');"""
 
 

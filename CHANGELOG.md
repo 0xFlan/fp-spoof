@@ -2,6 +2,23 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- A Safari persona now sends none of Chromium's client hints, not just the
+  identity trio. `https://browserleaks.com/client-hints` read a Safari persona
+  with every `Sec-CH-UA*` header absent and `navigator.userAgentData` absent,
+  and still received `Sec-CH-Prefers-Color-Scheme`, `Sec-CH-DPR`,
+  `Sec-CH-Viewport-Width`, `Sec-CH-Viewport-Height`, `Sec-CH-Device-Memory` and
+  `RTT`, `Downlink`, `ECT`. Chrome sends the `prefers-*` hints by default and
+  the rest once a page opts in with `Accept-CH`, which is how a fingerprint
+  test asks for them, so a local probe that never opted in could not see them.
+  Chrome offers no way to suppress this set -- `--disable-features` with every
+  `ClientHints*` name and `--disable-blink-features` both left the headers on
+  the wire, and `Emulation.setClientHintsOverride` is not in this build -- so
+  the extension's declarative rules, which can remove any named header, now
+  cover the whole set. The verification page opts in with `Accept-CH` and
+  asserts their absence, which makes the remaining gap measurable: a
+  launcher-only run, and `fps browse`, report the headers that survive. The
+  reading is saved in `docs/evidence/safari-client-hints.md`.
+
 - The launcher's own CDP path stops sending Chromium's client hints for a
   Safari persona. Chrome derives every `sec-ch-ua*` header from the
   `userAgentMetadata` handed to `Emulation.setUserAgentOverride`; a Safari

@@ -41,6 +41,24 @@ def test_safari_personas_carry_no_hint_metadata():
         assert launch.user_agent_metadata(persona) is None
 
 
+def test_every_hint_the_launcher_counts_is_a_chromium_header():
+    for name in ("sec-ch-ua", "sec-ch-prefers-color-scheme", "sec-ch-dpr",
+                 "sec-ch-viewport-width", "sec-ch-device-memory", "rtt",
+                 "downlink", "ect"):
+        assert launch._is_hint_header(name), name
+    for name in ("user-agent", "accept-language", "accept-encoding", "cookie"):
+        assert not launch._is_hint_header(name), name
+
+
+def test_the_opt_in_list_asks_for_everything_a_detector_asks_for():
+    for name in ("viewport-width", "viewport-height", "dpr", "device-memory",
+                 "rtt", "downlink", "ect", "sec-ch-prefers-color-scheme",
+                 "sec-ch-prefers-reduced-motion"):
+        assert name in launch.ACCEPT_CH_HINTS, name
+    # The identity trio is sent without asking, and is not an Accept-CH token.
+    assert "sec-ch-ua" not in launch.ACCEPT_CH_HINTS
+
+
 def test_an_unknown_engine_sends_no_hints():
     assert not launch.sends_client_hints({"browser": "firefox"})
     assert not launch.sends_client_hints({"browser": "Safari"})

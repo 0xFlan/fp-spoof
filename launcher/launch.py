@@ -78,7 +78,70 @@ def patch_source(persona: Dict[str, Any]) -> str:
     return "window.__FPS_PERSONA__ = %s;\n%s" % (payload, patch.read_text(encoding="utf-8"))
 
 
+# Chromium's client-hint request headers, mirroring ``extension/src/hints.js``.
+# The identity trio plus the set a site asks for with ``Accept-CH``: Chrome sends
+# the prefers-* ones by default and the rest once a page opts in, which is how a
+# fingerprint test reads them. A Safari persona arriving with Sec-CH-DPR and
+# Sec-CH-Prefers-Color-Scheme is Chromium answering under a Safari user agent.
+HINT_HEADERS = (
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
+    "sec-ch-ua-platform-version",
+    "sec-ch-ua-arch",
+    "sec-ch-ua-bitness",
+    "sec-ch-ua-model",
+    "sec-ch-ua-full-version",
+    "sec-ch-ua-full-version-list",
+    "sec-ch-ua-wow64",
+    "sec-ch-ua-form-factors",
+    "sec-ch-prefers-color-scheme",
+    "sec-ch-prefers-reduced-motion",
+    "sec-ch-prefers-reduced-transparency",
+    "sec-ch-prefers-contrast",
+    "sec-ch-forced-colors",
+    "sec-ch-viewport-width",
+    "sec-ch-viewport-height",
+    "sec-ch-width",
+    "sec-ch-dpr",
+    "sec-ch-device-memory",
+    "sec-ch-lang",
+    "sec-ch-save-data",
+    "viewport-width",
+    "viewport-height",
+    "dpr",
+    "device-memory",
+    "rtt",
+    "downlink",
+    "ect",
+    "save-data",
+)
+
+# The tokens a page opts in to with ``Accept-CH``. The identity trio is sent
+# without asking and is not one of them.
+ACCEPT_CH_HINTS = (
+    "viewport-width",
+    "viewport-height",
+    "width",
+    "dpr",
+    "device-memory",
+    "rtt",
+    "downlink",
+    "ect",
+    "save-data",
+    "sec-ch-prefers-color-scheme",
+    "sec-ch-prefers-reduced-motion",
+    "sec-ch-prefers-reduced-transparency",
+    "sec-ch-prefers-contrast",
+    "sec-ch-forced-colors",
+)
+
 HINT_BROWSERS = ("chrome", "edge")
+
+
+def _is_hint_header(name: str) -> bool:
+    """Whether ``name`` is a request header only a Chromium browser sends."""
+    return name.startswith("sec-ch-") or name in HINT_HEADERS
 
 
 def sends_client_hints(persona: Optional[Dict[str, Any]]) -> bool:
@@ -750,6 +813,14 @@ class _ProbeServer:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                # Chromium sends the rest of its client hints only once a site
+                # opts in, so a probe that asks for none of them cannot see the
+                # ones a detector site asks for: browserleaks read a Safari
+                # persona with Sec-CH-DPR, Sec-CH-Viewport-Width and
+                # Sec-CH-Prefers-Color-Scheme arriving after this page had
+                # reported nothing. Ask for the whole set, the way a
+                # fingerprint test does.
+                self.send_header("Accept-CH", ", ".join(ACCEPT_CH_HINTS))
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -902,8 +973,8 @@ def verify_persona(
             "absent",
             "absent" if not observed.get("uadPresent") else "present",
         ))
-        leaked = sorted(name for name in headers if name.startswith("sec-ch-"))
-        checks.append(_check("sec-ch-ua* headers", "absent", ", ".join(leaked) or "absent"))
+        leaked = sorted(name for name in headers if _is_hint_header(name))
+        checks.append(_check("client hint headers", "absent", ", ".join(leaked) or "absent"))
 
     # Deterministic canvas noise: same persona must yield the same pixels on
     # repeated reads and across reloads.
