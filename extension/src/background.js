@@ -1,6 +1,7 @@
 import { readState, mergePersona, check, summarise, effectiveActive, parseImport } from './schema.js';
 import { applyNetwork, installProxyAuth, webrtcPolicy } from './network.js';
 import { applyWorkspace, validateWorkspace, redactPersona } from './workspace.js';
+import { headerRules } from './hints.js';
 let activeProxy = null;
 self.__FPS_APPLY_NETWORK__ = async (api, persona) => {
 activeProxy = (persona && persona.proxy) || null;
@@ -12,12 +13,6 @@ const ALL_RESOURCE_TYPES = [
 'main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font',
 'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'other'
 ];
-const PLATFORM_NAMES = {
-windows: 'Windows',
-mac: 'macOS',
-linux: 'Linux',
-ios: 'iOS'
-};
 let mirrorCache = null;
 async function loadMirror(force) {
 if (mirrorCache && !force) return mirrorCache;
@@ -48,46 +43,11 @@ const active = effectiveActive(state, merged);
 // launcher/test hook just applied. The effective name is still returned.
 return { state, mirror: merged, active, persona: resolvePersona({ ...state, active }, merged) };
 }
-function quoteBrand(brand, version) {
-return '"' + brand + '";v="' + version + '"';
-}
-function secChUa(persona) {
-const brands = (persona.userAgentData && persona.userAgentData.brands) || [];
-const parts = brands.map((entry) => quoteBrand(entry.brand, entry.version));
-if (!parts.some((part) => part.indexOf('Chromium') === 0)) {
-const major = String(persona.version || '0').split('.')[0];
-parts.push(quoteBrand('Chromium', major));
-}
-if (!parts.some((part) => part.indexOf('Not_A Brand') === 0 || part.indexOf('Not.A Brand') === 0)) {
-parts.push(quoteBrand('Not_A Brand', '24'));
-}
-return parts.join(', ');
-}
 async function applyHeaders(persona) {
 if (!persona || !persona.ua) return;
-const uad = persona.userAgentData || {};
-const languages = persona.languagesZ || ['en-US'];
-const full = String(persona.version || '');
-const headers = [
-{ header: 'user-agent', operation: 'set', value: persona.ua },
-{ header: 'accept-language', operation: 'set', value: languages.join(',') },
-{ header: 'sec-ch-ua', operation: 'set', value: secChUa(persona) },
-{ header: 'sec-ch-ua-mobile', operation: 'set', value: uad.mobile ? '?1' : '?0' },
-{ header: 'sec-ch-ua-platform', operation: 'set', value: '"' + (PLATFORM_NAMES[persona.platform] || 'Windows') + '"' }
-];
-if (uad.platformVersion) {
-headers.push({ header: 'sec-ch-ua-platform-version', operation: 'set', value: '"' + uad.platformVersion + '"' });
-}
-if (uad.architecture) {
-headers.push({ header: 'sec-ch-ua-arch', operation: 'set', value: '"' + uad.architecture + '"' });
-headers.push({ header: 'sec-ch-ua-bitness', operation: 'set', value: '"' + (uad.bitness || '64') + '"' });
-}
-if (full) {
-const brands = (uad.brands || []).map((entry) => quoteBrand(entry.brand, full));
-if (brands.length) {
-headers.push({ header: 'sec-ch-ua-full-version-list', operation: 'set', value: brands.join(', ') });
-}
-}
+// A Chromium persona rewrites the hint headers; a Safari or Firefox persona
+// has them removed. hints.js owns which headers and why.
+const headers = headerRules(persona);
 await chrome.declarativeNetRequest.updateDynamicRules({
 removeRuleIds: [RULE_ID],
 addRules: [{

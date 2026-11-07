@@ -205,7 +205,11 @@ After you run `fps gen` again, click **Reload** on the extension card. The popup
 reads the persona list from `personas.json`, not from the network.
 
 The extension injects `src/patch.js` into every page. It also rewrites
-`User-Agent` and `sec-ch-ua*` request headers with `declarativeNetRequest`.
+`User-Agent`, `Accept-Language` and `sec-ch-ua*` request headers with
+`declarativeNetRequest`. A Safari or Firefox persona has the client-hint headers
+removed instead: neither engine sends them, so a Safari user agent arriving with
+`Sec-CH-UA` naming `Google Chrome` is the one field a server reads before any
+script runs.
 
 #### Permissions
 
@@ -415,8 +419,10 @@ a popup close, leaving the editor, and a browser restart with the same profile.
 The extension applies the JavaScript surface, the request headers, the proxy
 route and the WebRTC policy from your everyday profile:
 
-- JavaScript values, headers (`User-Agent`, `Accept-Language`, `sec-ch-ua*`),
-  screen, hardware, WebGL, seeded canvas/audio noise, locale and timezone;
+- JavaScript values, headers (`User-Agent`, `Accept-Language`, and `sec-ch-ua*`
+  for a Chromium persona; those hint headers are removed for a Safari or Firefox
+  persona), screen, hardware, WebGL, seeded canvas/audio noise, locale and
+  timezone;
 - the proxy route and the WebRTC leak guard, which filters page-side
   local/private candidates and, with a proxy and the guard on, blocks
   non-proxied UDP;
@@ -473,9 +479,9 @@ FPSPOOF_CHROME="/path/to/Brave Browser" fps launch chrome-windows-0000
 | Stable canvas and audio noise | yes | yes |
 | `Intl`/`Date` timezone, getTimezoneOffset, local date getters | yes | yes |
 | Worker and frame contexts | dedicated/shared workers and about:blank/srcdoc frames | dedicated/shared workers and about:blank/srcdoc frames |
-| `navigator.userAgentData` in JavaScript | yes | yes |
+| `navigator.userAgentData` in JavaScript | yes; absent for a Safari or Firefox persona | yes |
 | HTTP `User-Agent` header | yes (DNR) | yes (CDP) |
-| HTTP `sec-ch-ua*` headers | yes (DNR) | yes (CDP) |
+| HTTP `sec-ch-ua*` headers | yes (DNR); removed for a Safari or Firefox persona | yes (CDP) |
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
 | TLS, JA3/JA4 fingerprint | with `fps launch --tls --extension` | optional local uTLS bridge (`--tls`) |

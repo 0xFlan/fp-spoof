@@ -518,7 +518,8 @@ try { delete protos[d].deviceMemory; } catch (e) { /* ignore */ }
 } else {
 patchOn(protos, 'deviceMemory', persona.deviceMemory);
 }
-var uaData = persona.userAgentData || null;
+var hintsBrowser = persona.browser === 'chrome' || persona.browser === 'edge';
+var uaData = hintsBrowser ? (persona.userAgentData || null) : null;
 if (uaData) {
 var data = Object.create(null);
 patch(data, 'brands', Object.freeze((uaData.brands || []).map(function (b) {
@@ -548,6 +549,12 @@ wow64: false
 configurable: true
 });
 patchOn(protos, 'userAgentData', data);
+} else {
+// Safari and Firefox expose no navigator.userAgentData at all, so a persona
+// claiming either engine must not inherit this Chrome's.
+for (var u = 0; u < protos.length; u++) {
+try { delete protos[u].userAgentData; } catch (e) { /* ignore */ }
+}
 }
 var connection = persona.connection || null;
 if (connection) {
@@ -695,7 +702,8 @@ var plugins = pluginArray(persona.plugins || []);
 patchOn(navProto, 'plugins', plugins);
 patchOn(navProto, 'mimeTypes', mimeTypeArray(persona.plugins || []));
 patchOn(navProto, 'pdfViewerEnabled', (persona.plugins || []).length > 0);
-var uaData = persona.userAgentData || null;
+var hintsBrowser = persona.browser === 'chrome' || persona.browser === 'edge';
+var uaData = hintsBrowser ? (persona.userAgentData || null) : null;
 if (uaData) {
 var proto = null;
 try {
@@ -729,6 +737,10 @@ wow64: false
 configurable: true
 });
 patchOn(navProto, 'userAgentData', data);
+} else {
+for (var w = 0; w < navProto.length; w++) {
+try { delete navProto[w].userAgentData; } catch (e) { /* ignore */ }
+}
 }
 var screenProto = [Screen.prototype];
 patchOn(screenProto, 'width', persona.screenX);

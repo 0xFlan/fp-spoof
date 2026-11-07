@@ -2,6 +2,21 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- A Safari or Firefox persona now sends no client hints, in the header and in
+  JavaScript. The extension used to build `sec-ch-ua` from a Safari persona's
+  empty brand list and get `Chromium/131`; it set that on every request and
+  defined a `navigator.userAgentData` object with an empty brand list, while
+  neither engine exposes either. The hint was the one field a server could read
+  that contradicted the user agent on the first request, before any script ran.
+  `src/hints.js` now decides per engine: a Chromium persona sets its brands,
+  platform, mobile flag and platform version, and a Safari or Firefox persona
+  has every `sec-ch-ua*` request header removed with `declarativeNetRequest`,
+  while `patch.js` deletes `navigator.userAgentData` from the main and worker
+  prototypes. `fps verify` asserts the absence for those personas -- `sec-ch-ua
+  header absent` and `navigator.userAgentData absent` -- instead of scoring
+  brands Safari never had, and the cross-context probe compares absence as a
+  value, so a hint left behind is a failed row rather than a skipped one.
+
 - A browsing session applies the whole persona again, and says so when it does
   not. Live testing found that `fps browse` had been sending
   `Page.addScriptToEvaluateOnNewDocument` before `Page.enable` on a fresh

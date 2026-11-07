@@ -499,6 +499,9 @@ def expected_values(persona: Dict[str, Any]) -> Dict[str, Any]:
         str(persona.get("platform")), "Windows"
     )
     brands = ["%s/%s" % (item.get("brand"), item.get("version")) for item in uad.get("brands") or []]
+    # A persona whose engine implements no client hints expects none, in the
+    # header and in JavaScript, so the rows compare absence as a value.
+    sends = str(persona.get("browser")) in ("chrome", "edge")
     return {
         "ua": persona.get("ua"),
         "platform": persona.get("platformKey"),
@@ -510,9 +513,9 @@ def expected_values(persona: Dict[str, Any]) -> Dict[str, Any]:
         "pluginNames": list(persona.get("plugins") or []),
         "pdfViewerEnabled": bool(persona.get("plugins")),
         "webdriver": False,
-        "uadPlatform": platform_name,
-        "uadMobile": bool(uad.get("mobile")),
-        "uadBrands": brands,
+        "uadPlatform": platform_name if sends else None,
+        "uadMobile": bool(uad.get("mobile")) if sends else None,
+        "uadBrands": brands if sends else [],
         "screenW": persona.get("screenX"),
         "screenH": persona.get("screenY"),
         "availW": persona.get("availX"),
@@ -535,9 +538,9 @@ def expected_values(persona: Dict[str, Any]) -> Dict[str, Any]:
         "intlZone": date["intlZone"],
         "nativeToString": True,
         "headerUa": persona.get("ua"),
-        "headerPlatform": '"%s"' % platform_name,
-        "headerMobile": "?1" if uad.get("mobile") else "?0",
-        "headerBrands": brands,
+        "headerPlatform": ('"%s"' % platform_name) if sends else None,
+        "headerMobile": ("?1" if uad.get("mobile") else "?0") if sends else None,
+        "headerBrands": brands if sends else [],
     }
 
 
@@ -612,8 +615,12 @@ def _context_rows(name: str, context: Dict[str, Any], expected: Dict[str, Any]) 
                                        context.get("pdfViewerEnabled"))})
 
     brands = context.get("uadBrands") or ""
-    brand_ok = all(brand in brands for brand in expected.get("uadBrands") or [])
-    rows.append({"context": name, "field": "uadBrands", "expected": ",".join(expected.get("uadBrands") or []),
+    wanted_brands = expected.get("uadBrands") or []
+    # An empty expectation is satisfied only by an absent reading: a brand list
+    # left over from this Chrome is the leak, not a match.
+    brand_ok = (all(brand in brands for brand in wanted_brands) if wanted_brands
+                else brands == "")
+    rows.append({"context": name, "field": "uadBrands", "expected": ",".join(wanted_brands),
                  "observed": brands, "ok": brand_ok})
 
     headers = context.get("headers") or {}
@@ -627,10 +634,12 @@ def _context_rows(name: str, context: Dict[str, Any], expected: Dict[str, Any]) 
     rows.append({"context": name, "field": "header:sec-ch-ua-mobile", "expected": expected.get("headerMobile"),
                  "observed": header_mobile, "ok": _same_value(expected.get("headerMobile"), header_mobile)})
     header_brands = headers.get("sec-ch-ua") or ""
+    wanted_header_brands = expected.get("headerBrands") or []
     rows.append({"context": name, "field": "header:sec-ch-ua",
-                 "expected": "contains all persona brands",
+                 "expected": "contains all persona brands" if wanted_header_brands else "absent",
                  "observed": header_brands,
-                 "ok": all(brand.split("/")[0] in header_brands for brand in expected.get("headerBrands") or [])})
+                 "ok": (all(brand.split("/")[0] in header_brands for brand in wanted_header_brands)
+                        if wanted_header_brands else header_brands == "")})
     accept_language = headers.get("accept-language")
     language = (expected.get("languages") or "").split(",")[0]
     rows.append({"context": name, "field": "header:accept-language", "expected": language,

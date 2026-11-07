@@ -100,7 +100,7 @@ def test_shipped_mirror_has_two_coherent_desktop_screen_choices():
 @pytest.mark.parametrize(
     "relative",
     ["src/patch.js", "src/background.js", "src/network.js", "src/popup.js",
-     "src/schema.js", "src/options.js", "src/persona.js"],
+     "src/schema.js", "src/options.js", "src/persona.js", "src/hints.js"],
 )
 def test_javascript_parses(relative):
     result = subprocess.run(
@@ -223,6 +223,72 @@ def test_background_delegates_proxy_work_to_the_executed_module():
     assert "fixed_servers" in network
     assert "webRTCIPHandlingPolicy" in network
     assert "disable_non_proxied_udp" in network
+
+
+def test_a_persona_without_client_hints_hides_the_javascript_api():
+    source = (EXTENSION / "src" / "patch.js").read_text()
+    assert "delete protos[u].userAgentData" in source
+    assert "delete navProto[w].userAgentData" in source
+    assert "hintsBrowser" in source
+
+
+def test_the_worker_delegates_client_hint_policy_to_a_testable_module():
+    background = (EXTENSION / "src" / "background.js").read_text()
+    assert "from './hints.js'" in background
+    assert "headerRules(persona)" in background
+    assert "sec-ch-ua" not in background
+
+
+HINTS_HARNESS = r"""import { headerRules, HINT_HEADERS } from './hints.mjs';
+
+const assert = (ok, message) => { if (!ok) throw new Error(message); };
+
+const chrome = {
+  browser: 'chrome', version: '131.0.6778.86', platform: 'mac',
+  ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.6778.86 Safari/537.36',
+  languagesZ: ['de-DE', 'de', 'en'],
+  userAgentData: {
+    brands: [{ brand: 'Chromium', version: '131' }, { brand: 'Google Chrome', version: '131' }],
+    mobile: false, platform: 'mac', architecture: 'arm', bitness: '64', platformVersion: '14.6.0'
+  }
+};
+const byName = (rules) => { const map = {}; rules.forEach((rule) => { map[rule.header] = rule; }); return map; };
+
+const rules = headerRules(chrome);
+const map = byName(rules);
+assert(map['user-agent'].value === chrome.ua, 'the user agent must be the persona');
+assert(map['accept-language'].value === 'de-DE,de,en', 'the languages must be the persona');
+assert(map['sec-ch-ua'].operation === 'set', 'Chromium must set its own brands');
+assert(map['sec-ch-ua'].value.indexOf('Google Chrome') > 0, 'the brands must be the persona');
+assert(map['sec-ch-ua-platform'].value === '\"macOS\"', 'the platform must be the persona');
+assert(map['sec-ch-ua-mobile'].value === '?0', 'the mobile flag must be the persona');
+assert(map['sec-ch-ua-platform-version'].value === '\"14.6.0\"', 'the version must be the persona');
+assert(!rules.some((rule) => rule.operation === 'remove'), 'a Chromium persona removes nothing');
+
+['safari', 'firefox'].forEach((browser) => {
+  const persona = { ...chrome, browser: browser, userAgentData: { brands: [], mobile: false, platform: 'mac' } };
+  const plan = headerRules(persona);
+  const sets = plan.filter((rule) => rule.operation === 'set').map((rule) => rule.header);
+  assert(JSON.stringify(sets) === JSON.stringify(['user-agent', 'accept-language']),
+    browser + ' must only set the user agent and languages, got ' + sets.join(','));
+  HINT_HEADERS.forEach((header) => {
+    const rule = plan.find((item) => item.header === header);
+    assert(rule && rule.operation === 'remove', browser + ' must remove ' + header);
+    assert(rule.value === undefined, browser + ' must not give ' + header + ' a value');
+  });
+  assert(plan.length === HINT_HEADERS.length + 2, browser + ' must carry no invented hint');
+});
+console.log('ok');"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_header_rules_follow_the_browser_engine(tmp_path):
+    (tmp_path / "hints.mjs").write_text((EXTENSION / "src" / "hints.js").read_text())
+    (tmp_path / "hints-harness.mjs").write_text(HINTS_HARNESS)
+    result = subprocess.run(["node", str(tmp_path / "hints-harness.mjs")],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ok" in result.stdout
 
 
 PROXY_HARNESS = r"""import { applyNetwork, proxyConfig, webrtcPolicy } from './network.mjs';

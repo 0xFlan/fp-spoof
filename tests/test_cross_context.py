@@ -15,6 +15,9 @@ from pathlib import Path
 
 import pytest
 
+import random
+
+from fpr.fingerprint import gen
 from launcher import cross_context
 from launcher.launch import chrome_path
 
@@ -77,6 +80,30 @@ def test_a_worker_without_a_plugin_array_is_not_reported_as_a_mismatch():
     fields = {row["field"] for row in cross_context._context_rows("worker", worker, expected)}
     assert "pluginCount" not in fields
     assert "pdfViewerEnabled" not in fields
+
+
+def test_a_safari_persona_expects_no_client_hints():
+    """Safari has no userAgentData and no Sec-CH-UA, so absence is the target."""
+    persona = gen(random.Random(7), "safari", "mac")
+    expected = cross_context.expected_values(persona)
+    assert expected["uadBrands"] == [] and expected["headerBrands"] == []
+    assert expected["uadPlatform"] is None and expected["headerPlatform"] is None
+    assert expected["uadMobile"] is None and expected["headerMobile"] is None
+
+    clean = {"label": "top", "uadBrands": "", "headers": {}}
+    rows = {row["field"]: row for row in cross_context._context_rows("top", clean, expected)}
+    assert rows["uadBrands"]["ok"]
+    assert rows["header:sec-ch-ua"]["ok"]
+    assert rows["header:sec-ch-ua-platform"]["ok"]
+
+    leaked = {
+        "label": "top",
+        "uadBrands": "Chromium/131,Google Chrome/131",
+        "headers": {"sec-ch-ua": '"Chromium";v="131"', "sec-ch-ua-platform": '"macOS"'},
+    }
+    leaked_rows = {row["field"]: row for row in cross_context._context_rows("top", leaked, expected)}
+    assert not leaked_rows["uadBrands"]["ok"]
+    assert not leaked_rows["header:sec-ch-ua"]["ok"]
 
 
 @LIVE

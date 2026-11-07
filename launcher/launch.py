@@ -676,6 +676,7 @@ PROBE_JS = r"""
     glVendor: gl ? gl.getParameter(37445) : null,
     glRenderer: gl ? gl.getParameter(37446) : null,
     uadBrands: uad ? uad.brands.map(b => b.brand + '/' + b.version).join(',') : null,
+    uadPresent: !!uad,
     uadPlatform: uad ? uad.platform : null,
     highEntropy: highEntropy,
     nativeToString: nativeOk,
@@ -836,10 +837,16 @@ def verify_persona(
             "UA at document_start", persona.get("ua"), observed.get("earlyUserAgent")
         ))
 
+    # Client hints exist only in Chromium, both as a header and as
+    # ``navigator.userAgentData``. A Safari or Firefox persona has neither, so
+    # absence is what gets asserted; asserting it is what catches this Chrome's
+    # own hint left behind.
+    expects_hints = str(persona.get("browser")) in ("chrome", "edge")
+
     brand_string = ",".join("%s/%s" % (b.get("brand"), b.get("version")) for b in uad.get("brands") or [])
-    if brand_string:
+    if brand_string and expects_hints:
         checks.append(_check("userAgentData.brands", brand_string, observed.get("uadBrands")))
-    if uad.get("platformVersion"):
+    if uad.get("platformVersion") and expects_hints:
         expected_high = "|".join([
             str(uad.get("architecture") or "x86"),
             str(uad.get("bitness") or "64"),
@@ -848,10 +855,8 @@ def verify_persona(
         ])
         checks.append(_check("high entropy values", expected_high, observed.get("highEntropy")))
 
-    # Client hints travel as headers. Chrome sends them on secure origins
-    # (127.0.0.1 counts); Safari never sends them at all, so "absent" is the
-    # correct outcome for a Safari persona rather than a failure.
-    expects_hints = str(persona.get("browser")) in ("chrome", "edge")
+    # Chrome sends these on secure origins (127.0.0.1 counts); Safari and
+    # Firefox send none.
     checks.append(_check(
         "sec-ch-ua header",
         "present" if expects_hints else "absent",
@@ -863,6 +868,12 @@ def verify_persona(
             "sec-ch-ua content",
             "yes",
             "yes" if any(b.get("brand") in headers["sec-ch-ua"] for b in brands) else "no",
+        ))
+    if not expects_hints:
+        checks.append(_check(
+            "navigator.userAgentData",
+            "absent",
+            "absent" if not observed.get("uadPresent") else "present",
         ))
 
     # Deterministic canvas noise: same persona must yield the same pixels on
