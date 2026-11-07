@@ -82,13 +82,55 @@ class PipeCDP:
 
         deadline = time.time() + timeout
         while True:
+            for index, event in enumerate(self._events):
+                if event.get("id") != message_id:
+                    continue
+                self._events.pop(index)
+                if "error" in event:
+                    error = event["error"]
+                    raise CDPError("%s failed: %s" % (method, error.get("message", error)))
+                return event.get("result", {})
             message = self._read_message(deadline)
             if message.get("id") == message_id:
                 if "error" in message:
                     error = message["error"]
                     raise CDPError("%s failed: %s" % (method, error.get("message", error)))
                 return message.get("result", {})
-            self._events.append(message)
+            self._stash(message)
+
+    def _stash(self, message: Dict[str, Any]) -> None:
+        """Keep an event, and let a listener act on it now.
+
+        A worker paused on its first line is resumed by the listener; waiting
+        until the next explicit pump would leave it paused for as long as the
+        current ``call`` runs, which is how a page-created worker timed out
+        while the caller was awaiting it.
+        """
+        self._events.append(message)
+        listener = getattr(self, "listener", None)
+        if listener is None:
+            return
+        try:
+            listener(message)
+        except Exception:  # a listener must never break the transport
+            pass
+
+    def poll(self, timeout: float = 0.2) -> Optional[Dict[str, Any]]:
+        """Next message, or ``None`` when nothing arrives within ``timeout``.
+
+        ``call`` consumes messages until its own reply arrives, so events such
+        as ``Target.attachedToTarget`` land in ``_events``.  This drains them
+        and then waits, which is what a paused worker needs.
+        """
+        if self._events:
+            return self._events.pop(0)
+        try:
+            ready, _, _ = select.select([self._read_fd], [], [], max(0.0, timeout))
+        except (OSError, ValueError) as exc:
+            raise CDPError("browser debugging pipe failed: %s" % exc) from exc
+        if not ready:
+            return None
+        return self._read_message(time.time() + 5.0)
 
     def evaluate(self, expression: str, session_id: Optional[str] = None, await_promise: bool = False) -> Any:
         result = self.call(

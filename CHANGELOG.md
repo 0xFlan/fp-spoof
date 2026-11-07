@@ -2,6 +2,31 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- A service worker or shared worker now gets the persona before it runs.
+  `patch.js` wraps the page's `Worker` and `SharedWorker` constructors, which
+  covers a worker the page creates, but the browser starts a service worker
+  from the registration in a target of its own, where neither the new-document
+  script nor `Emulation.setUserAgentOverride` reaches it:
+  `abrahamjuliot.github.io/creepjs` read `Chrome/156.0.0.0`,
+  `userAgentData: Google Chrome 156` and the physical GPU there while the page
+  frame held the Safari persona. `Target.setAutoAttach` with
+  `waitForDebuggerOnStart` now pauses each worker at its first line, the
+  launcher evaluates the same bootstrap the constructor shim builds, and the
+  worker is resumed in a `finally` so a failed injection can never leave it
+  paused. The same reading now returns the Safari user agent across contexts
+  and no `userAgentData`.
+
+- WebRTC no longer hands page script this machine's address. The guard used to
+  filter private addresses and `.local` names and pass the public `srflx`
+  candidate through, so `creepjs` read the host's real IPv4 and IPv6 from a
+  Safari persona. Every candidate that carries an address is now filtered, and
+  relay candidates are kept because their address is the relay's. The
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` switch is kept for
+  managed profiles, but measured on this build it changes nothing without an
+  enterprise policy source: an ICE gather with it and without it returned the
+  same candidates, so the page-side filter is what removes them. A STUN request
+  still leaves the machine, which only the route can change.
+
 - A Safari persona now sends none of Chromium's client hints, not just the
   identity trio. `https://browserleaks.com/client-hints` read a Safari persona
   with every `Sec-CH-UA*` header absent and `navigator.userAgentData` absent,

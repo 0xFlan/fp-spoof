@@ -39,7 +39,9 @@ from launcher.launch import (
     chrome_path,
     patch_source,
     proxy_args,
+    webrtc_args,
 )
+from launcher.worker_targets import SOURCES_JS, WorkerTargets
 from launcher.ws import SocketCDP, WebSocketError, http_json
 
 
@@ -256,6 +258,12 @@ def open_session(
                                  int(persona.get("screenY") or 1080)),
     ]
     args.extend(proxy_args(parsed, persona))
+    # proxy_args only adds the guard when a proxy carries the traffic; a
+    # session with no proxy would otherwise gather ICE candidates with the
+    # host's own address in them.
+    for flag in webrtc_args(persona):
+        if flag not in args:
+            args.append(flag)
     if headless:
         args.append("--headless=new")
     args.append("about:blank")
@@ -370,6 +378,12 @@ def _connect(name: str) -> Tuple[SocketCDP, Dict[str, Any]]:
         except (LaunchError, WebSocketError) as exc:
             cdp.close()
             raise BrowseError("cannot apply the persona to session %r: %s" % (name, exc)) from exc
+        # Chrome starts a service worker in a target of its own, where neither
+        # the new-document script nor the page's emulation reaches.  Hold each
+        # worker at its first line until it has the persona, then resume it.
+        workers = WorkerTargets(cdp, persona_values, lambda: cdp.evaluate(SOURCES_JS))
+        workers.install()
+        cdp.workers = workers
     return cdp, state
 
 
@@ -535,6 +549,9 @@ def classify_block(view: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _view(cdp: SocketCDP) -> Dict[str, Any]:
+    workers = getattr(cdp, "workers", None)
+    if workers is not None:
+        workers.pump(budget=0.1)
     data = cdp.evaluate(SNAPSHOT_JS)
     if not isinstance(data, dict):
         raise BrowseError("the page returned no view")
@@ -578,7 +595,10 @@ def _navigate(cdp: SocketCDP, url: str, timeout: float) -> None:
     if error:
         raise BrowseError("could not load %s: %s" % (url, error))
     deadline = time.time() + timeout
+    workers = getattr(cdp, "workers", None)
     while time.time() < deadline:
+        if workers is not None:
+            workers.pump(budget=0.1)
         try:
             if cdp.evaluate("document.readyState") == "complete":
                 return

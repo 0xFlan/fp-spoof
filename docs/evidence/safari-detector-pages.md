@@ -152,3 +152,40 @@ every attach and CDP emulation dies with the socket that sent it (the comment in
 nothing is applied. A page whose checks run during load, like sannysoft and
 browserleaks, reads the persona correctly; CreepJS does not, and its numbers are
 steady enough to be believed.
+
+## After the fix
+
+Re-read on 2026-11-07 with the same persona, one held session. The creepjs worker
+block now reads:
+
+```
+SharedWorkerGlobalScope
+Worker454ca3dc
+lang/timezone:
+en-US (1 US dollar)
+America/Denver (420)
+confidence: high
+gpu:
+Google Inc. (Apple)
+ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)
+userAgent:
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 ...
+```
+
+and the page text contains no `Google Chrome`, `userAgentData` or `Chrome/1` line
+at all. An ICE gather on a page loaded after the persona is applied returns zero
+candidates; the same gather with the guard off returns four, including
+`75.58.123.100 typ srflx`.
+
+Two measurements that were wrong on the way here, kept so they are not repeated:
+
+- A gather on `about:blank` returned the public address even with the guard on.
+  That document exists before `Page.addScriptToEvaluateOnNewDocument` installs
+  the patch, so neither the guard nor the switch was present in it.
+- With the guard off, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`
+  on the command line returned the same four candidates as without it, so on an
+  unmanaged Chrome 156 the switch changes nothing.
+
+The remaining difference is hardware: the worker block names the physical GPU
+(`Apple M4`) where the page frame holds the persona's M2. That mismatch is still
+open.

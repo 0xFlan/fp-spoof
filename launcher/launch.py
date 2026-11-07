@@ -28,6 +28,7 @@ from fpr import assets, net
 from fpr.socks import Socks5Relay, SocksRelayError
 from fpr.tlsbridge import TlsBridge, TlsBridgeError
 from launcher.cdp import CDPError, PipeCDP
+from launcher.worker_targets import SOURCES_JS, WorkerTargets
 
 CHROME_CANDIDATES = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -340,20 +341,47 @@ class Session:
 
     def goto(self, url: str, timeout: float = 30.0) -> None:
         self.cdp.call("Page.navigate", {"url": url}, session_id=self.session_id, timeout=timeout)
-        try:
-            self.cdp.wait_for("Page.loadEventFired", timeout=timeout)
-        except CDPError:
-            # A page that never fires load is still inspectable.
-            pass
+        self._wait_loaded(timeout)
 
     def reload(self, timeout: float = 30.0) -> None:
         self.cdp.call("Page.reload", {}, session_id=self.session_id, timeout=timeout)
-        try:
-            self.cdp.wait_for("Page.loadEventFired", timeout=timeout)
-        except CDPError:
-            pass
+        self._wait_loaded(timeout)
+
+    def _wait_loaded(self, timeout: float) -> None:
+        """Wait for load while handing every worker target its persona.
+
+        A worker paused at its first line stays paused until someone resumes
+        it, so this cannot be a plain ``wait_for``: the attachedToTarget event
+        has to be acted on rather than queued.  A page that never fires load is
+        still inspectable, which is why the timeout is not an error.
+        """
+        pump = getattr(self, "pump_workers", None)
+        workers = getattr(self, "workers", None)
+        if workers is not None:
+            workers.forget()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if pump is not None:
+                try:
+                    pump(budget=0.05)
+                except CDPError:
+                    pass
+            if workers is not None and workers.saw("Page.loadEventFired"):
+                return
+            try:
+                event = self.cdp.poll(timeout=0.1)
+            except CDPError:
+                return
+            if event is not None and event.get("method") == "Page.loadEventFired":
+                return
 
     def evaluate(self, expression: str) -> Any:
+        pump = getattr(self, "pump_workers", None)
+        if pump is not None:
+            try:
+                pump(budget=0.1)
+            except CDPError:
+                pass
         return self.cdp.evaluate(expression, session_id=self.session_id, await_promise=True)
 
     def wait(self) -> int:
@@ -409,8 +437,29 @@ def proxy_args(
     ]
     guard = not persona or str(persona.get("webrtcPolicy") or "filter").lower() != "off"
     if guard:
-        flags.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+        flags.append(WEBRTC_UDP_FLAG)
     return flags
+
+
+WEBRTC_UDP_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+
+
+def webrtc_args(persona: Optional[Dict[str, Any]]) -> List[str]:
+    """Chrome flags that ask for the non-proxied-UDP policy.
+
+    ``proxy_args`` adds the same flag only when a proxy carries the traffic.
+    Measured on this build: with the flag on the command line and without it,
+    an ICE gather returns the same candidates -- Chrome 156 reads the policy
+    from an enterprise source, not from the switch alone.  The flag stays
+    because a managed profile does honour it, and the page-side guard in
+    ``patch.js`` is what removes the addresses either way.
+
+    A persona whose ``webrtcPolicy`` is ``off`` says so deliberately and keeps
+    the browser default.
+    """
+    if str((persona or {}).get("webrtcPolicy") or "filter").lower() == "off":
+        return []
+    return [WEBRTC_UDP_FLAG]
 
 
 def launch(
@@ -503,6 +552,9 @@ def launch(
         "--lang=%s" % ((persona.get("languagesZ") or ["en-US"])[0]),
     ]
     args.extend(proxy_args(local_proxy, effective_persona))
+    for flag in webrtc_args(effective_persona):
+        if flag not in args:
+            args.append(flag)
     if bridge is not None:
         args.extend(bridge.chrome_args(effective_persona.get("webrtcPolicy")))
     if headless:
@@ -584,11 +636,20 @@ def launch(
         cdp.call("Page.enable", session_id=session_id)
         cdp.call("Runtime.enable", session_id=session_id)
 
+        workers: Optional[WorkerTargets] = None
         if apply_persona:
             apply_persona_overrides(
                 lambda method, params: cdp.call(method, params, session_id=session_id),
                 persona, source, emulate_timezone=emulate_timezone,
             )
+            # A service worker runs in its own target, out of reach of both the
+            # new-document script and the page's emulation.
+            workers = WorkerTargets(
+                cdp, persona,
+                lambda: cdp.evaluate(SOURCES_JS, session_id=session_id),
+                session_id=session_id,
+            )
+            workers.install()
     except CDPError as exc:
         try:
             cdp.call("Browser.close", timeout=3)
@@ -605,6 +666,9 @@ def launch(
 
     session = Session(process, cdp, profile_dir, session_id, extension_id, extension_error,
                       relay=relay, bridge=bridge, keep_profile=keep_profile)
+    if workers is not None:
+        session.workers = workers
+        session.pump_workers = workers.pump
 
     # When the extension is mounted, its own module is what decides the route:
     # a proxy stored on a *different* persona must not fight the one just

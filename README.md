@@ -316,8 +316,10 @@ preferring the same operating system; Noise rotates the seeded noise. Pinned
 groups are skipped. Shuffles are not saved until you click **Save**.
 
 The Network card has a **WebRTC leak guard** choice. **Filter local/private ICE
-candidates** is the default; with a proxy, it also blocks non-proxied UDP. **Off**
-disables both and is marked as a warning. The public address itself follows the
+candidates** is the default, and it also removes any candidate whose address is a
+public IP: no candidate that reaches page script names this machine, while relay
+candidates stay because their address belongs to the relay. **Off** disables the
+filter and is marked as a warning. The address a peer learns still follows the
 route you choose, and STUN reports what the network sees.
 
 **Janus** names the dual-surface guarantee: the JavaScript values and request
@@ -423,9 +425,9 @@ route and the WebRTC policy from your everyday profile:
   for a Chromium persona; those hint headers are removed for a Safari or Firefox
   persona), screen, hardware, WebGL, seeded canvas/audio noise, locale and
   timezone;
-- the proxy route and the WebRTC leak guard, which filters page-side
-  local/private candidates and, with a proxy and the guard on, blocks
-  non-proxied UDP;
+- the proxy route and the WebRTC leak guard, which removes every page-side
+  candidate that carries an address -- public or private, IPv4 or IPv6 -- while
+  keeping relay candidates, and asks Chrome for the non-proxied-UDP policy;
 - one active persona per browser profile, which is what keeps every tab on one
   device; a second Chrome profile gives you a second persona at the same time.
 
@@ -485,7 +487,7 @@ FPSPOOF_CHROME="/path/to/Brave Browser" fps launch chrome-windows-0000
 | `Accept-Language` header | best effort | yes |
 | Patch runs before the first page script | yes (`document_start`) | yes |
 | TLS, JA3/JA4 fingerprint | with `fps launch --tls --extension` | optional local uTLS bridge (`--tls`) |
-| WebRTC local/private IP leak | local/private host candidates filtered | filtered; non-proxied UDP blocked when a proxy is set and the guard is on |
+| WebRTC address leak | every candidate that carries an address is filtered; relay kept | same, in `fps launch` and `fps browse` |
 | `navigator.geolocation` | yes (the zone's city) | yes |
 | `navigator.connection`, `screen.orientation` | yes | yes |
 | Public IP and reverse DNS | via the persona's proxy route | via the persona's proxy route |
@@ -951,12 +953,18 @@ accepts another compatible JSON service, including one you host.
 ### 11.5 WebRTC and connection values
 
 `navigator.connection` (`effectiveType`, `downlink`, `rtt`, `saveData`) and
-`screen.orientation` follow the persona. With the default WebRTC guard, ICE
-candidates that expose `.local` or private network addresses are filtered from
-`RTCPeerConnection`, so the local network address does not leak over WebRTC even
-without a proxy. **Off** disables that page-side filter. With a proxy and the
-guard on, Chrome also blocks non-proxied UDP. Public STUN candidates are not
-filtered; a peer can still learn the public address through STUN.
+`screen.orientation` follow the persona. With the default WebRTC guard, every
+ICE candidate that carries an address -- a public IPv4 or IPv6 literal, a
+private address, or a `.local` name -- is filtered out of `RTCPeerConnection`,
+so no candidate reaching page script names this machine. Relay candidates are
+kept: their address is the relay's. **Off** disables that page-side filter.
+
+Chrome 156 ignores `--force-webrtc-ip-handling-policy` when no enterprise policy
+source supplies the value -- a gather with the switch on the command line and a
+gather without it returned the same candidates -- so the page-side filter is
+what removes them. What the guard cannot change is the STUN request leaving the
+machine: a server that receives it learns the egress address, which is what the
+route is for.
 
 ## 12. Signals and where they come from
 
@@ -967,16 +975,18 @@ and the path that sets it, so a persona's story can be checked end to end.
 | --- | --- | --- |
 | JavaScript values, headers, screen, hardware, WebGL, canvas/audio noise, locale, timezone | the persona | extension, `fps launch`, `fps browse` |
 | Proxy route | the persona's proxy, or the OS route including a VPN | popup and editor, `fps proxy`, `fps relay` |
-| WebRTC local/private candidates, non-proxied UDP | the WebRTC guard | popup and editor, launcher flags |
+| WebRTC candidates that carry an address | the WebRTC guard | popup and editor, and `patch.js` in every launcher path |
 | Public IP, reverse DNS, ISP metadata | the route the packets take | proxy or OS VPN; `fps egress` reads what a site sees |
 | TLS ClientHello (JA3/JA4) | the local bridge, when it runs | `fps launch --tls` |
 | HTTP/2 settings, TCP, installed browser version | Chrome itself | the installed browser |
 | Fonts, `BatteryManager`, GPU timing | the host machine | the host machine |
-| A page's own service worker | that page's scope | outside a content script's reach |
+| A page's own service worker, shared worker | the persona | a content script cannot enter one; the launcher holds each worker at its first line, applies the persona and resumes it |
 
-- **WebRTC:** the guard filters local/private host candidates, and with a proxy
-  it blocks non-proxied UDP. A peer that receives a public STUN candidate learns
-  the address the network presents, which is what STUN is for.
+- **WebRTC:** the guard removes every candidate that carries an address, public
+  or private, and keeps relay candidates. The browser-level switch does nothing
+  on an unmanaged Chrome 156, so the page-side filter is what removes them; the
+  STUN request itself still leaves the machine, and whoever receives it learns
+  the egress address.
 - **Public IP, reverse DNS and ISP metadata follow the route.** Set it on the
   persona (`fps proxy NAME --url ...`), run `fps relay NAME` for a credentialed
   SOCKS5 upstream, or pick **System / VPN** to use an OS tunnel.

@@ -26,7 +26,7 @@ import os
 import socket
 import struct
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -251,19 +251,31 @@ class SocketCDP:
     def __init__(self, ws: WebSocket) -> None:
         self.ws = ws
         self._next_id = 0
+        self._events: List[Dict[str, Any]] = []
 
     @classmethod
     def connect(cls, url: str, timeout: float = 30.0) -> "SocketCDP":
         return cls(WebSocket.connect(url, timeout=timeout))
 
     def call(self, method: str, params: Optional[Dict[str, Any]] = None,
-             timeout: float = 30.0) -> Dict[str, Any]:
+             timeout: float = 30.0,
+             session_id: Optional[str] = None) -> Dict[str, Any]:
         self._next_id += 1
         message_id = self._next_id
-        payload = {"id": message_id, "method": method, "params": params or {}}
+        payload: Dict[str, Any] = {"id": message_id, "method": method, "params": params or {}}
+        if session_id:
+            payload["sessionId"] = session_id
         self.ws.send_text(json.dumps(payload))
         deadline = time.time() + timeout
         while True:
+            for index, event in enumerate(self._events):
+                if event.get("id") != message_id:
+                    continue
+                self._events.pop(index)
+                if "error" in event:
+                    error = event["error"]
+                    raise WebSocketError("%s failed: %s" % (method, error.get("message", error)))
+                return event.get("result", {})
             remaining = deadline - time.time()
             if remaining <= 0:
                 raise WebSocketError("%s timed out" % method)
@@ -275,11 +287,42 @@ class SocketCDP:
             except ValueError as exc:
                 raise WebSocketError("malformed CDP frame: %s" % exc) from exc
             if message.get("id") != message_id:
+                # A worker target attaches as a reply to no call of ours;
+                # keeping the event is what lets `poll` resume it, and the
+                # listener resumes it before the reply this call is waiting for.
+                self._stash(message)
                 continue
             if "error" in message:
                 error = message["error"]
                 raise WebSocketError("%s failed: %s" % (method, error.get("message", error)))
             return message.get("result", {})
+
+    def _stash(self, message: Dict[str, Any]) -> None:
+        self._events.append(message)
+        listener = getattr(self, "listener", None)
+        if listener is None:
+            return
+        try:
+            listener(message)
+        except Exception:  # a listener must never break the transport
+            pass
+
+    def poll(self, timeout: float = 0.2) -> Optional[Dict[str, Any]]:
+        """Next message from the browser, or ``None`` after ``timeout``."""
+        if self._events:
+            return self._events.pop(0)
+        try:
+            text = self.ws.recv_text(timeout=timeout)
+        except WebSocketError as exc:
+            if "timed out" in str(exc):
+                return None
+            raise
+        if text is None:
+            raise WebSocketError("the browser closed the connection")
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise WebSocketError("malformed CDP frame: %s" % exc) from exc
 
     def evaluate(self, expression: str, timeout: float = 30.0, await_promise: bool = True) -> Any:
         result = self.call(

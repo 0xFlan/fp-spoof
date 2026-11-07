@@ -815,10 +815,18 @@ patchOn([ScreenOrientation.prototype], 'angle', 0);
 }
 if (globalThis.RTCPeerConnection && persona.webrtcPolicy !== 'off') {
 var PRIVATE = /(^|[^0-9])(10\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:)/i;
+// Any candidate the page can read names a network this machine is on. The rule
+// here used to filter only private addresses and mDNS names, so the public
+// srflx candidate -- the one a detector actually wants -- reached page script:
+// creepjs read the host's real IPv4 and IPv6 out of a Safari persona. Relay
+// candidates stay, because their address belongs to the relay, not to us.
+var ADDRESS = /(\d{1,3}(\.\d{1,3}){3}|([0-9a-f]{1,4}:){2,}[0-9a-f]{0,4})/i;
 function leaks(candidate) {
 if (!candidate) return false;
 var text = typeof candidate === 'string' ? candidate : (candidate.candidate || '');
-return !text || /\.local\b/i.test(text) || PRIVATE.test(text);
+if (!text) return false;
+if (/ typ relay\b/i.test(text)) return false;
+return /\.local\b/i.test(text) || PRIVATE.test(text) || ADDRESS.test(text);
 }
 function guard(handler) {
 return hide(function (event) {
