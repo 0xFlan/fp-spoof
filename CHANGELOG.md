@@ -24,6 +24,12 @@
   so window and screen metrics survive a closed command the way the user agent
   does.
 
+- `fps browse watch` blocks until the session's keeper holds a clean reading, so
+  a script starts work on a page that is the persona rather than one that
+  happened to load in the gap before the keeper applied. It exits 1 with the
+  keeper's own error when the reading never becomes clean, and points at
+  `fps browse restart` when there is no keeper to wait for.
+
 - `fps browse state` exits 1 and names the sessions whose keeper is running but
   failing, so a loop can react instead of reading the JSON. A keeper that is
   alive and unable to apply -- the usual cause is another session holding the

@@ -712,6 +712,7 @@ fps browse select e5 "Germany"
 fps browse back
 fps browse read
 fps browse restart         # new keeper for this session; the browser and its tabs stay
+fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
 fps browse close
 ```
 
@@ -730,7 +731,9 @@ keeper is running and what it last applied, so a session whose pages are not the
 persona is visible without reading its log. `fps browse restart` replaces a keeper
 that died or never applied against the same browser and tab, so a wedged session
 is recovered without losing its pages; `fps browse state` exits non-zero and
-names the session when a running keeper reports an error. Commands then attach
+names the session when a running keeper reports an error. `fps browse watch`
+blocks until that reading is clean, so a script starts work on a page that is the
+persona instead of sleeping and hoping. Commands then attach
 and act without applying a second copy, because Chrome allows one locale
 override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move

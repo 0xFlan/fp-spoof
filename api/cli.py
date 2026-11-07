@@ -1350,6 +1350,13 @@ def build_parser() -> argparse.ArgumentParser:
     _session_flag(browse_restart)
     browse_restart.set_defaults(handler=cmd_browse)
 
+    browse_watch = browse_sub.add_parser(
+        "watch", help="block until the session's keeper holds a clean reading")
+    _session_flag(browse_watch)
+    browse_watch.add_argument("--timeout", type=float, default=60.0,
+                              help="give up after this many seconds (default 60)")
+    browse_watch.set_defaults(handler=cmd_browse)
+
     browse_go = browse_sub.add_parser("go", help="navigate the session")
     browse_go.add_argument("url")
     _session_flag(browse_go)

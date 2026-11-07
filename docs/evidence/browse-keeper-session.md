@@ -37,3 +37,72 @@ read the persona again.
 
 The last line is the same session as `fps browse state` reports it: the keeper
 process, when it last applied, the reading it holds, and `error: null`.
+
+## A wedged keeper, a replacement, and waiting for a clean reading
+
+These are the readings behind `fps browse state` exiting non-zero, `fps browse
+restart` and `fps browse watch`. Same machine and persona as above; headless
+this time, because nothing here reads the window -- only what the keeper
+records and what the page still holds.
+
+The wedge is the one that happens in practice: another session reached the page
+first and took the one locale override, and moved the viewport so the keeper had
+drift to answer. The keeper stayed alive, kept retrying, and recorded why it
+could not apply.
+
+```
+state while the keeper cannot apply: exit 1
+  wedged: ['wedge']
+  keeper: {"running": true, "pid": 79145, "applied_at": null, "held": null,
+           "error": "Emulation.setLocaleOverride failed: Another locale override is already in effect"}
+
+state after the keeper was killed: exit 0 | running: False
+```
+
+### Replacing it without closing the browser
+
+Two tabs were open and a page variable was set before the keeper was killed.
+
+```
+restart: exit 0
+  {"ok": true, "session": "wedge", "replaced_pid": 79145, "pid": 79152,
+   "url": "https://example.com",
+   "keeper": {"running": true, "pid": 79152, "applied_at": "2026-11-07T19:58:15Z",
+              "held": {"ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", "tz": "America/Denver", "screen": [1600, 900], "avail": [1600, 875], "inner": [1600, 900], "dpr": 1},
+              "error": null}}
+
+tabs after restart:  2 ['5A2049198950D97E004CCFF2EAD2F8E8', 'CCE7DAAE78E8B6BFA06716BEBC7CE978']
+same tab ids:        True
+second tab alive:    True
+page after restart:  {"survived": 42, "ua": "18.0 Safari/605.1.15", "inner": [1600, 900]}
+close:               exit 0, no launcher.keeper processes left
+```
+
+Same target ids, the variable still `42`, and the page reading the persona
+again. A `close` and `open` would have kept neither tab.
+
+### Waiting for a clean reading
+
+`fps browse watch` returns the reading the keeper recorded, and every failure
+says why. Times are each command's wall clock.
+
+```
+open                                  exit 0 in 0.65s
+watch, keeper healthy                 exit 0 in 0.31s  held {ua Safari/605.1.15, tz America/Denver, inner [1600,900], dpr 1}
+restart into the rival's override      exit 1 in 0.38s  keeper.error "Emulation.setLocaleOverride failed: ..."
+state                                 exit 1  wedged=['ready']
+watch, keeper cannot apply            exit 1 in 4.06s  error "Emulation.setLocaleOverride failed: ..."
+watch, rival gone, keeper heals       exit 0 in 0.32s  held {ua Safari/605.1.15, tz America/Denver, inner [1600,900], dpr 1}
+watch, keeper killed                  exit 1 in 0.06s  error "session 'ready' has no keeper running; `fps browse restart --session ready` starts one"
+restart                               exit 0 in 0.38s
+watch, after restart                  exit 0 in 0.06s
+close                                 exit 0
+keepers left                          none
+```
+
+The timeout is a bound, not the answer. A keeper that could not apply failed at
+4.06s with `--timeout 4` and the error that blocked it; a keeper that was gone
+failed in 0.06s without waiting, because waiting does not bring a process back;
+and once the rival's socket closed, the same keeper applied on its next tick and
+the watch returned in 0.32s. A clean session is answered from its heartbeat in
+about 0.3s, so a script can gate its work on the exit status instead of a sleep.

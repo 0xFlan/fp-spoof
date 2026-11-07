@@ -10,6 +10,7 @@ import os
 import random
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -153,6 +154,46 @@ def test_state_exits_non_zero_and_names_a_failing_keeper(home, capsys):
                                      "held": {"inner": [1600, 900]}, "error": None}))
     assert cli.main(["browse", "state"]) == 0
     assert json.loads(capsys.readouterr().out)["wedged"] == []
+
+
+def _write_beat(name, payload):
+    path = browse.sessions_dir() / name / "keeper.status"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload))
+
+
+def test_watch_returns_as_soon_as_the_keeper_holds_a_reading(home, capsys):
+    from api import cli
+
+    browse._write_state("ready", {"pid": os.getpid(), "port": 9222, "keeper_pid": os.getpid()})
+    _write_beat("ready", {"applied_at": "2026-01-01T00:00:00Z",
+                          "held": {"inner": [1600, 900]}, "error": None})
+    started = time.time()
+    assert cli.main(["browse", "watch", "--session", "ready", "--timeout", "5"]) == 0
+    assert time.time() - started < 2, "a clean session must not sit out the timeout"
+    assert json.loads(capsys.readouterr().out)["keeper"]["held"]["inner"] == [1600, 900]
+
+
+def test_watch_gives_up_and_repeats_the_keepers_error(home, capsys):
+    from api import cli
+
+    browse._write_state("stuck", {"pid": os.getpid(), "port": 9222, "keeper_pid": os.getpid()})
+    _write_beat("stuck", {"applied_at": None, "held": None,
+                          "error": "Another locale override is already in effect"})
+    assert cli.main(["browse", "watch", "--session", "stuck", "--timeout", "0.3"]) == 1
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["ok"] is False
+    assert "locale override" in shown["error"]
+
+
+def test_watch_with_no_keeper_says_restart_without_waiting(home, capsys):
+    from api import cli
+
+    browse._write_state("orphan", {"pid": os.getpid(), "port": 9222, "keeper_pid": 999999})
+    started = time.time()
+    assert cli.main(["browse", "watch", "--session", "orphan", "--timeout", "10"]) == 1
+    assert time.time() - started < 2, "a keeper that is gone will not come back by waiting"
+    assert "restart" in json.loads(capsys.readouterr().out)["error"]
 
 
 def test_closing_an_unknown_session_is_an_error_not_a_crash(home):

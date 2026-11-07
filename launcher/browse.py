@@ -252,14 +252,56 @@ def restart_keeper(name: str, timeout: float = 5.0) -> Dict[str, Any]:
         report = keeper_report(name, state)
     if report.get("held") is None and not report.get("error"):
         report["error"] = "the new keeper wrote no reading within %.0fs" % timeout
-    return {
-        "ok": bool(report.get("running")) and not report.get("error"),
+    ok = bool(report.get("running")) and not report.get("error")
+    result: Dict[str, Any] = {
+        "ok": ok,
         "session": name,
         "replaced_pid": replaced,
         "pid": pid,
         "url": state.get("last_url"),
         "keeper": report,
     }
+    if not ok:
+        # The exit status is read by scripts, so the reason travels with it.
+        result["error"] = report.get("error") or "the replacement keeper is not running"
+    return result
+
+
+def watch_keeper(name: str, timeout: float = 60.0, interval: float = 0.25) -> Dict[str, Any]:
+    """Block until this session's keeper holds a clean reading.
+
+    `fps browse open` returns once the browser answers; the keeper applies the
+    persona a moment later, and a page that loads in that gap is the stock
+    browser.  A script that wants to work on a persona page waits here for the
+    reading the keeper recorded, instead of timing a sleep and hoping.
+    """
+    state = load_state(name)
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        report = keeper_report(name, state)
+        if report.get("running") and report.get("held") and not report.get("error"):
+            return {"ok": True, "session": name, "keeper": report}
+        if not report.get("running"):
+            # A keeper that is gone does not come back on its own; another
+            # process restarting the session records a new pid, so look once.
+            try:
+                fresh = load_state(name)
+            except BrowseError as exc:
+                return {"ok": False, "session": name, "keeper": report,
+                        "error": str(exc)}
+            if int(fresh.get("keeper_pid") or 0) != int(state.get("keeper_pid") or 0):
+                state = fresh
+                continue
+            return {"ok": False, "session": name, "keeper": report,
+                    "error": "session %r has no keeper running; `fps browse restart "
+                             "--session %s` starts one" % (name, name)}
+        if time.time() >= deadline:
+            # Waiting is not the same as being clean: say what the keeper
+            # reported, so the caller knows what to clear.
+            return {"ok": False, "session": name, "keeper": report,
+                    "error": report.get("error") or
+                             "the keeper held no reading within %.0fs" % timeout}
+        time.sleep(min(interval, max(0.02, deadline - time.time())))
 
 
 def list_sessions() -> List[Dict[str, Any]]:
@@ -1230,6 +1272,8 @@ def run(args: Any) -> Dict[str, Any]:
             return {"ok": not wedged, "sessions": sessions, "wedged": wedged}
         if command == "restart":
             return restart_keeper(name)
+        if command == "watch":
+            return watch_keeper(name, timeout=args.timeout)
         if command == "go":
             return navigate(name, args.url, timeout=args.timeout)
         if command == "snapshot":

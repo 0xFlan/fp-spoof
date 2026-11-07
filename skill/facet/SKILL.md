@@ -69,6 +69,7 @@ persona applied before the first navigation.
 
 ```bash
 fps browse open --persona NAME --url URL   # headful: headless is itself a signal
+fps browse watch                           # wait until the keeper holds the persona
 fps browse snapshot                        # text, refs (e4), and any block
 fps browse find "sign in"                  # refs whose label, value or href match
 fps browse click e4
