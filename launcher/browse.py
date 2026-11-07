@@ -247,6 +247,13 @@ def open_session(
         "--password-store=basic",
         "--use-mock-keychain",
         "--lang=%s" % ((persona.get("languagesZ") or ["en-US"])[0]),
+        # The viewport CDP emulates is the persona's screen, so the real window
+        # has to be at least that large.  Without this a 1200px window held a
+        # 1600px viewport, which is the contradiction the screen-frame rule
+        # exists to catch -- and bot.sannysoft.com reported it as
+        # `wInnerWidth 1600` against `wOuterWidth 1200`.
+        "--window-size=%d,%d" % (int(persona.get("screenX") or 1920),
+                                 int(persona.get("screenY") or 1080)),
     ]
     args.extend(proxy_args(parsed, persona))
     if headless:
@@ -794,6 +801,130 @@ def scroll(name: str, delta: int) -> Dict[str, Any]:
             "pageHeight": (where or {}).get("height")}
 
 
+SELECT_JS = r"""(() => {
+  const el = document.querySelector(%s);
+  if (!el) return {ok: false, error: 'nothing matches that selector'};
+  if (el.tagName !== 'SELECT') return {ok: false, error: 'that element is a ' + el.tagName.toLowerCase() + ', not a <select>'};
+  const options = Array.prototype.map.call(el.options, (option) => ({
+    value: String(option.value),
+    label: String(option.label || option.textContent || '').replace(/\s+/g, ' ').trim(),
+    disabled: !!option.disabled
+  }));
+  const wanted = String(%s);
+  const hit = options.find((option) => option.value === wanted) ||
+              options.find((option) => option.label.toLowerCase() === wanted.toLowerCase());
+  if (!hit) return {ok: false, error: 'no option is named ' + wanted, options: options.slice(0, 40)};
+  if (hit.disabled) return {ok: false, error: 'that option is disabled', options: options.slice(0, 40)};
+  el.value = hit.value;
+  el.dispatchEvent(new Event('input', {bubbles: true}));
+  el.dispatchEvent(new Event('change', {bubbles: true}));
+  return {ok: true, chosen: hit, value: el.value, options: options.slice(0, 40)};
+})()"""
+
+
+def match_elements(elements: Any, query: str, limit: int = 10) -> List[Dict[str, Any]]:
+    """Every interactive element whose label, value, href or role contains ``query``.
+
+    ``snapshot`` answers "what is on this page"; an agent usually has the other
+    question -- which ref does the thing I want -- and paging through 300 entries
+    to find it is how a step gets wasted.
+    """
+    needle = " ".join(str(query or "").split()).lower()
+    if not needle:
+        return []
+    matches: List[Dict[str, Any]] = []
+    for element in elements or []:
+        if not isinstance(element, dict):
+            continue
+        haystack = " ".join(str(element.get(field) or "")
+                            for field in ("name", "value", "href", "role")).lower()
+        if needle not in haystack:
+            continue
+        matches.append({key: element.get(key) for key in
+                        ("ref", "tag", "type", "role", "name", "value", "href", "selector")})
+        if len(matches) >= limit:
+            break
+    return matches
+
+
+def find(name: str, query: str, limit: int = 10) -> Dict[str, Any]:
+    """Locate elements by what they say, so a step names a ref instead of a guess."""
+    cdp, _ = _connect(name)
+    try:
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    matches = match_elements(view.get("elements"), query, limit=limit)
+    return {
+        "ok": bool(matches),
+        "session": name,
+        "url": view.get("url"),
+        "query": query,
+        "count": len(matches),
+        "matches": matches,
+        "blocked": classify_block(view),
+    }
+
+
+def select_option(name: str, ref: str, value: str) -> Dict[str, Any]:
+    """Choose a ``<select>`` option by its value or its visible label.
+
+    A native dropdown opens an operating-system menu, which CDP cannot click in,
+    so the control is driven the way the control itself changes: set the value
+    and fire ``input`` and ``change``.  The list of options comes back whether or
+    not the choice matched, so a miss costs one command, not two.
+    """
+    cdp, _ = _connect(name)
+    try:
+        point = _point(cdp, ref)
+        chosen = cdp.evaluate(SELECT_JS % (json.dumps(point["selector"]), json.dumps(value)))
+        if not isinstance(chosen, dict) or not chosen.get("ok"):
+            chosen = chosen if isinstance(chosen, dict) else {}
+            return {"ok": False, "session": name,
+                    "error": str(chosen.get("error") or "the option was not chosen"),
+                    "options": chosen.get("options")}
+        _settle(cdp, 0.0)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    return {
+        "ok": True,
+        "session": name,
+        "selected": {"ref": ref, "value": chosen.get("value"), "option": chosen.get("chosen")},
+        "options": chosen.get("options"),
+        "url": view.get("url"),
+        "blocked": classify_block(view),
+    }
+
+
+def back(name: str, steps: int = 1) -> Dict[str, Any]:
+    """Walk back through the tab's own history entries."""
+    if int(steps) < 1:
+        raise BrowseError("--steps has to be at least 1")
+    cdp, state = _connect(name)
+    try:
+        history = cdp.call("Page.getNavigationHistory")
+        entries = history.get("entries") or []
+        current = int(history.get("currentIndex") or 0)
+        target = current - int(steps)
+        if not entries or target < 0:
+            raise BrowseError("this tab has no page %d back; `fps browse state` shows where it is" % int(steps))
+        cdp.call("Page.navigateToHistoryEntry", {"entryId": entries[target]["id"]})
+        _settle(cdp, 0.0)
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    state["last_url"] = view.get("url")
+    _write_state(name, state)
+    return {
+        "ok": classify_block(view) is None,
+        "session": name,
+        "url": view.get("url"),
+        "title": view.get("title"),
+        "blocked": classify_block(view),
+    }
+
+
 def evaluate(name: str, expression: str) -> Dict[str, Any]:
     cdp, _ = _connect(name)
     try:
@@ -896,6 +1027,12 @@ def run(args: Any) -> Dict[str, Any]:
             return click(name, args.ref, wait=args.wait)
         if command == "type":
             return type_text(name, args.ref, args.text, submit=args.submit)
+        if command == "find":
+            return find(name, args.query, limit=args.limit)
+        if command == "select":
+            return select_option(name, args.ref, args.value)
+        if command == "back":
+            return back(name, steps=args.steps)
         if command == "key":
             return press(name, args.key)
         if command == "scroll":

@@ -692,8 +692,11 @@ headful by default, with the persona applied before the first navigation:
 ```bash
 fps browse open --persona chrome-mac-0000 --url https://example.com
 fps browse snapshot          # text, elements and refs, plus any block it met
+fps browse find "sign in"    # refs whose label, value or href contains the text
 fps browse click e4
 fps browse type e2 "search terms" --submit
+fps browse select e5 "Germany"
+fps browse back
 fps browse read
 fps browse close
 ```
@@ -705,6 +708,19 @@ comes back named with the vendor that served it and what the honest next move
 is -- the window is visible, so a person clears it and
 `fps browse wait --until free` carries on. Nothing here claims to solve a
 CAPTCHA, because no vendor documents what a solver would have to satisfy.
+
+A session sizes its window to the persona's screen, so the viewport it emulates
+fits the window a page can measure. Whether that held is one call away:
+
+```bash
+fps browse eval "JSON.stringify({prelude: typeof window.__FPS_PERSONA__, avail: [screen.availWidth, screen.availHeight], inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight]})"
+```
+
+`prelude` has to be `"object"`: `"undefined"` means the page is the stock browser.
+The same check on `https://bot.sannysoft.com`, `https://browserleaks.com/client-hints`
+and `https://abrahamjuliot.github.io/creepjs/` shows the persona the way a
+detector reads it, and [`skill/facet/SKILL.md`](skill/facet/SKILL.md) lists what
+good looks like on each.
 
 ### Work with an AI
 
@@ -753,7 +769,7 @@ standing plan and done criteria are in [`docs/MISSION.md`](docs/MISSION.md).
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
 | `fps egress NAME` | Compare the observed public IP and city with the persona. |
 | `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. `--persona NAME` sends a stored persona's headers and proxy route; `--render` runs the page in a real browser carrying that persona. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
-| `fps browse ...` | Drive a persona browser as an agent: `open`, `go`, `snapshot`, `click`, `type`, `key`, `scroll`, `read`, `eval`, `shot`, `wait`, `close`. The browser stays up between commands; each command attaches, acts and exits. A block page is reported with the vendor that served it, never retried. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps browse ...` | Drive a persona browser as an agent: `open`, `go`, `snapshot`, `find`, `click`, `type`, `select`, `back`, `key`, `scroll`, `read`, `eval`, `shot`, `wait`, `close`. The browser stays up between commands; each command attaches, acts and exits. A block page is reported with the vendor that served it, never retried. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |

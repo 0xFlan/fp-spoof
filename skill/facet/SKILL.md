@@ -70,8 +70,11 @@ persona applied before the first navigation.
 ```bash
 fps browse open --persona NAME --url URL   # headful: headless is itself a signal
 fps browse snapshot                        # text, refs (e4), and any block
+fps browse find "sign in"                  # refs whose label, value or href match
 fps browse click e4
 fps browse type e2 "text" --submit
+fps browse select e5 "Germany"             # choose an <option> by value or label
+fps browse back                            # one page back in the tab's history
 fps browse shot page.png
 fps browse close
 ```
@@ -81,6 +84,51 @@ challenge in the visible window and run `fps browse wait --until free`; if it
 names a refusal or a rate limit, the answer is the site's API or an account, not
 a new user agent. Do not retry a wall with a different persona -- that is the
 failure mode this project exists to avoid.
+
+## Pick the path before you pick a verb
+
+| The job | The verb | What comes back |
+| --- | --- | --- |
+| Read a page | `fps agent URL` | status, body, `robots.txt` compliance, `blocked` |
+| Read a page that builds itself with script | `fps agent --persona NAME --render URL` | the rendered HTML, title, final URL |
+| Do something on a site | `fps browse ...` | a real browser that keeps its profile between commands |
+| Prove the identity is intact | `fps verify` or the eval below | check by check, with the rule names |
+
+`fps agent` is polite by construction: it declares itself, reads `robots.txt`,
+spaces requests per host, honours `Retry-After` and revalidates with `ETag`. Use
+it first. Reach for `--persona` when a host refuses the declared client for the
+shape of the request rather than its behaviour, and for `fps browse` when the task
+needs a session: a login, a form, a page that only works after script runs.
+
+## Prove the persona is still there
+
+A session is worth nothing if the identity quietly stopped applying, and it can:
+one live run reported every check as applied while the page saw the stock
+browser. One call tells you which browser the page is looking at:
+
+```bash
+fps browse eval "JSON.stringify({prelude: typeof window.__FPS_PERSONA__, screen: [screen.width, screen.height], avail: [screen.availWidth, screen.availHeight], inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight]})"
+```
+
+`prelude` must be `"object"`. If it is `"undefined"` the page is the stock
+browser and every value after it is the real device: stop and report that, do not
+act on the reading. `avail` smaller than `screen`, and `outer` at least `inner` on
+desktop, are the two relations a page can check without knowing the device.
+
+## Live detector pages
+
+The pages that publish their own verdict are how a persona is seen from outside.
+Open a session and read them in order:
+
+| Page | What to read | What good looks like |
+| --- | --- | --- |
+| `https://bot.sannysoft.com` | plugin, WebDriver, language and window rows | `WebDriver (New) missing (passed)`, the persona's plugin count, `wInnerWidth <= wOuterWidth` |
+| `https://browserleaks.com/client-hints` | the `Sec-CH-UA*` values | the same version, platform and platform version the persona carries |
+| `https://abrahamjuliot.github.io/creepjs/` | the FP ID and its consistency sections | no `failed` row that names our patch; a trap the stock browser also fails is not ours |
+| an ordinary article page | title and body | content, not a wall |
+
+Record what the page said. A detector site returning `502` is the site being
+down, and is reported as that rather than as a persona problem.
 
 ## Rules
 

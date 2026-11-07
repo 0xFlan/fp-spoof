@@ -128,6 +128,14 @@ def apply_persona_overrides(send, persona: Dict[str, Any], source: str,
         send("Emulation.setTimezoneOverride", {"timezoneId": persona["timezone"]})
     if persona.get("languagesZ"):
         send("Emulation.setLocaleOverride", {"locale": persona["languagesZ"][0]})
+    # `Page.addScriptToEvaluateOnNewDocument` answers with an identifier whether
+    # or not the Page domain is enabled, but installs nothing until it is.  A
+    # browsing session sent it on a fresh socket, read `typeof
+    # window.__FPS_PERSONA__` as `undefined`, and reported the stock screen, the
+    # stock plugin array and `availHeight` from the metrics override: the whole
+    # JavaScript layer of the persona was missing while every command reported
+    # success.  Enabling first costs one call and makes the script real.
+    send("Page.enable", {})
     send("Page.addScriptToEvaluateOnNewDocument", {"source": source})
 
 

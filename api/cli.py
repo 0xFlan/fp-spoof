@@ -1372,6 +1372,23 @@ def build_parser() -> argparse.ArgumentParser:
     browse_type.add_argument("--submit", action="store_true", help="press Enter afterwards")
     browse_type.set_defaults(handler=cmd_browse)
 
+    browse_find = browse_sub.add_parser("find", help="elements whose label, value or href matches")
+    browse_find.add_argument("query")
+    browse_find.add_argument("--limit", type=int, default=10)
+    _session_flag(browse_find)
+    browse_find.set_defaults(handler=cmd_browse)
+
+    browse_select = browse_sub.add_parser("select", help="choose an option in a <select>")
+    browse_select.add_argument("ref", help="snapshot ref (e3) or a CSS selector")
+    browse_select.add_argument("value", help="the option's value or its visible label")
+    _session_flag(browse_select)
+    browse_select.set_defaults(handler=cmd_browse)
+
+    browse_back = browse_sub.add_parser("back", help="one page back in the tab's history")
+    _session_flag(browse_back)
+    browse_back.add_argument("--steps", type=int, default=1)
+    browse_back.set_defaults(handler=cmd_browse)
+
     browse_key = browse_sub.add_parser("key", help="press one key")
     browse_key.add_argument("key")
     _session_flag(browse_key)

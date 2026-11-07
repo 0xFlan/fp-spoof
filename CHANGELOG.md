@@ -2,6 +2,24 @@
 
 ## 0.4.0 — Phase 0 release hardening
 
+- A browsing session applies the whole persona again, and says so when it does
+  not. Live testing found that `fps browse` had been sending
+  `Page.addScriptToEvaluateOnNewDocument` before `Page.enable` on a fresh
+  DevTools socket: Chrome answered with an identifier, installed nothing, and
+  every command reported success while the page saw the stock browser's screen,
+  `availHeight`, plugin array and window frame. The Page domain is now enabled
+  first, a unit test asserts the order, and a live test asserts that
+  `typeof window.__FPS_PERSONA__` is `object` and `screen.availHeight` is the
+  persona's. The session window is also started at the persona's screen size,
+  because a 1200px window holding a 1600px viewport is exactly the contradiction
+  the screen-frame rule exists to catch. Three verbs an agent needs on a real
+  site were added: `find` matches interactive elements by label, value, href or
+  role, `select` chooses a `<select>` option by value or visible label (a native
+  dropdown opens an OS menu CDP cannot click), and `back` walks the tab's own
+  history. The skill gained the path table, the prelude check and the live
+  detector recipe, so an agent can tell a refused site from an identity that
+  stopped applying.
+
 - Verification scores the fingerprint against itself, and the persona data now
   passes its own rules. `fps verify` adds five cross-field rules — the user
   agent's OS against `navigator.platform`, touch points per device, the desktop

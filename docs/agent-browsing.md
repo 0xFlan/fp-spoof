@@ -124,8 +124,11 @@ one real Chrome alive and lets each command attach to it.
 ```bash
 fps browse open --persona chrome-mac-0000 --url https://example.com
 fps browse snapshot        # {url, title, status, text, elements[], frames[], blocked}
+fps browse find "sign in"  # refs whose label, value or href contains the text
 fps browse click e4        # ref from snapshot, or any CSS selector
 fps browse type e2 "hello" --submit
+fps browse select e5 "Germany"   # an <option> by value or visible label
+fps browse back            # one page back in the tab's own history
 fps browse read            # visible text only, for a long page
 fps browse key Enter
 fps browse scroll 800
@@ -139,10 +142,13 @@ fps browse close [--purge]
 | Property | What it does |
 | --- | --- |
 | Process model | Chrome is started detached and outlives the command that started it. Each verb attaches over Chrome's loopback DevTools port, acts, and exits. There is no daemon of ours and nothing to keep compatible. |
-| Persona | Applied before the first navigation and re-applied on every attach, by the same call list the launcher uses. CDP emulation belongs to the session that sent it, so a command that skipped this would read the browser's real user agent -- which is exactly how the bug was found. The profile lives under `$FPSPOOF_HOME/sessions/<name>/profile`, so a login survives `close` and the next `open`. |
+| Persona | Applied before the first navigation and re-applied on every attach, by the same call list the launcher uses. `Page.enable` is sent first: without it `Page.addScriptToEvaluateOnNewDocument` answers with an identifier and installs nothing, which a live session proved by reporting `typeof window.__FPS_PERSONA__` as `undefined` while every command succeeded. CDP emulation belongs to the session that sent it, so a command that skipped this would read the browser's real user agent -- which is exactly how the bug was found. The profile lives under `$FPSPOOF_HOME/sessions/<name>/profile`, so a login survives `close` and the next `open`. |
 | Protocol hygiene | `Runtime.enable` is never sent. The console-preview side effect that once made it a giveaway was removed in V8 in May 2025 (Chrome 137), so it is no longer the tell it was -- but a page can still watch the command arrive, and `Runtime.evaluate` works without it. What remains observable is per-command, not per-transport. |
 | Window | Visible by default. `--headless` exists for automation but is a documented signal, so it is not the default here. |
 | Input | `click` moves the pointer in steps before pressing, and `type` sends one key event per character, so the events come through the browser's input pipeline rather than as synthetic page events. |
+| Choosing | A native `<select>` opens an operating-system menu that CDP cannot click, so `select` sets the value and fires `input` and `change`, which is what the control itself does. A miss lists the options instead of failing blind. |
+| Finding | `find` matches a query against every interactive element's label, value, href and role, so a step names a ref instead of paging through 300 entries. |
+| History | `back` walks the tab's own history entries through CDP, so it works where a page's own back button does not exist. |
 | Blocks | `snapshot`, `go` and `read` report `blocked` with the vendor that served it (Cloudflare, DataDome, Akamai, PerimeterX, Imperva, hCaptcha, reCAPTCHA) and what the honest next move is. A CAPTCHA widget on a page that otherwise has content is reported as a widget, not as a wall. |
 | Attaching elsewhere | `open` prints the browser-level `cdp` URL, for a framework that insists on driving the browser itself. The signal is in which CDP commands get sent, not in which transport carries them: a stock Playwright/Puppeteer attach enables the console, injects scripts named with a `//# sourceURL`, and relies on launch flags a person's Chrome never had. The `browse` verbs send navigation, input and emulation only. |
 

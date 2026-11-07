@@ -7,12 +7,14 @@ session records -- because those are the parts that fail silently.
 
 import json
 import os
+import random
 import shutil
 import subprocess
 
 import pytest
 
 from launcher import browse, ws
+from launcher.launch import apply_persona_overrides, chrome_path
 
 
 # --------------------------------------------------------------------------
@@ -160,3 +162,74 @@ def test_the_agent_path_never_enables_the_console():
     """One command fewer for a page to see; evaluate works without the console."""
     source = open("launcher/browse.py").read() + open("launcher/ws.py").read()
     assert '"Runtime.enable"' not in source
+
+
+# --------------------------------------------------------------------------
+# the persona script has to actually run
+# --------------------------------------------------------------------------
+
+def test_the_persona_script_waits_for_the_page_domain():
+    """Adding a script answers with an identifier even when it installs nothing.
+
+    A live session on bot.sannysoft.com read `typeof window.__FPS_PERSONA__` as
+    `undefined` while every command reported success, because
+    `Page.addScriptToEvaluateOnNewDocument` only takes effect after
+    `Page.enable`.  The order is the whole guarantee, so it is asserted here.
+    """
+    calls = []
+    apply_persona_overrides(lambda method, params=None: calls.append(method),
+                            {"ua": "Mozilla/5.0"}, "window.__FPS_PERSONA__ = {};")
+    assert "Page.enable" in calls
+    assert calls.index("Page.enable") < calls.index("Page.addScriptToEvaluateOnNewDocument")
+
+
+@pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser is installed")
+def test_a_browsing_session_runs_the_persona_patch(home):
+    """The JavaScript layer, not just the CDP overrides, reaches the document."""
+    from fpr.fingerprint import gen
+
+    persona = gen(random.Random(7), "chrome", "mac")
+    persona["name"] = "browse-live"
+    browse.open_session("live", persona, headless=True,
+                        url="data:text/html,<title>probe</title><h1>probe</h1>")
+    try:
+        found = browse.evaluate(
+            "live",
+            "JSON.stringify({prelude: typeof window.__FPS_PERSONA__, "
+            "availH: screen.availHeight, ua: navigator.userAgent})",
+        )
+        data = json.loads(found["value"])
+    finally:
+        browse.close_session("live", purge=True)
+    assert data["prelude"] == "object"
+    assert data["availH"] == persona["availY"]
+    assert data["ua"] == persona["ua"]
+
+
+# --------------------------------------------------------------------------
+# the verbs an agent needs to act on a page
+# --------------------------------------------------------------------------
+
+def test_find_matches_label_value_href_and_role():
+    elements = [
+        {"ref": "e1", "tag": "a", "name": "Sign in", "href": "https://example.test/login",
+         "selector": "a"},
+        {"ref": "e2", "tag": "input", "name": "Search", "value": "", "selector": "input"},
+        {"ref": "e3", "tag": "button", "name": "Continue", "selector": "button"},
+    ]
+    assert [m["ref"] for m in browse.match_elements(elements, "sign")] == ["e1"]
+    assert [m["ref"] for m in browse.match_elements(elements, "LOGIN")] == ["e1"]
+    assert [m["ref"] for m in browse.match_elements(elements, "search")] == ["e2"]
+    assert browse.match_elements(elements, "nothing here") == []
+    assert browse.match_elements(elements, "") == []
+    assert len(browse.match_elements(elements, "s", limit=1)) == 1
+
+
+def test_select_script_is_valid_javascript(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    path = tmp_path / "select.js"
+    path.write_text("const chosen = %s;\n" % (browse.SELECT_JS % ('"select"', '"x"')))
+    result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
