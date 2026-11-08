@@ -136,6 +136,9 @@ fps browse eval "document.title"
 fps browse shot page.png
 fps browse wait --until free --timeout 120
 fps browse state           # sessions that are still running; exits 1 if a keeper is failing
+                           # `costing_writes` names profiles whose recent endings lost writes twice
+fps browse endings --session work
+                           # the last endings recorded for the session, newest last
 fps browse restart         # replace a dead or wedged keeper; browser and tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it cannot
 fps browse supervise --for 60  # replace keepers that die or wedge, reopen a dead browser

@@ -137,6 +137,24 @@ def test_session_names_cannot_escape_the_sessions_directory(home):
             browse.load_state(name)
 
 
+def test_state_flags_a_profile_whose_endings_keep_costing_writes(home, capsys):
+    """A keeper is not the only way a session can be unhealthy; the profile's record says so."""
+    from api import cli
+
+    browse._write_state("habit", {"pid": os.getpid(), "port": 9222})
+    browse._write_state("steady", {"pid": os.getpid(), "port": 9223})
+    browse._record_ending("habit", {"signalled": "sigterm"}, 1)
+    browse._record_ending("habit", {"signalled": "sigkill"}, 2)
+    browse._record_ending("steady", {"signalled": "sigterm"}, 3)
+    assert cli.main(["browse", "state"]) == 0, \
+        "a profile record is not a keeper failure, so the exit status stays 0"
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["costing_writes"] == ["habit"]
+    by_name = {entry["session"]: entry for entry in shown["sessions"]}
+    assert by_name["habit"]["recent"]["ended"] == ["sigterm", "sigkill"]
+    assert by_name["steady"]["recent"]["cost_writes"] == 1, "one lost write is not a pattern"
+
+
 def test_state_exits_non_zero_and_names_a_failing_keeper(home, capsys):
     """A keeper alive but unable to apply means the pages are not the persona."""
     from api import cli
@@ -432,6 +450,34 @@ def test_previous_exit_is_silent_about_a_clean_close(home):
     browse._record_ending("clean", {"exited": True, "asked": True, "signalled": None}, 1)
     assert browse._endings("clean")[-1]["ended_with"] == "clean"
     assert browse._previous_exit("clean") is None
+
+
+def test_endings_verb_shows_the_record_it_kept(home, capsys):
+    from api import cli
+
+    browse.sessions_dir().mkdir(parents=True, exist_ok=True)
+    browse._record_ending("habit", {"signalled": None}, 4, "no close")
+    browse._record_ending("habit", {"signalled": "sigterm"}, 5)
+    assert cli.main(["browse", "endings", "--session", "habit"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert [entry["ended_with"] for entry in shown["endings"]] == ["no close", "sigterm"]
+    assert shown["recent"]["cost_writes"] == 2
+    assert shown["window"] == browse.ENDING_WINDOW
+
+
+def test_endings_verb_reads_the_record_without_consuming_it(home, capsys):
+    """A dead browser it reports as unreported must still warn the next open."""
+    from api import cli
+
+    proc = _child()
+    proc.kill()
+    proc.wait(timeout=5)
+    browse._write_state("dead", {"pid": proc.pid, "port": 1, "cdp": "ws://x",
+                                 "started": "then"})
+    assert cli.main(["browse", "endings", "--session", "dead"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["endings"] == [] and shown["unreported"]["pid"] == proc.pid
+    assert browse._previous_exit("dead")["ended_with"] == "no close"
 
 
 def test_endings_keep_only_the_last_few(home):

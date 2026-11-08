@@ -715,6 +715,7 @@ fps browse restart         # new keeper for this session; the browser and its ta
 fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
 fps browse supervise       # replace keepers that die or wedge, and reopen a dead browser
                            #   a reopen's `previous` warning is in its events and summary
+fps browse endings         # the last endings this session recorded, and how many cost writes
 fps browse close           # close the browser; it writes its profile on the way out
                            #   --timeout SECONDS waits that long before any signal
 ```
@@ -745,9 +746,15 @@ again reads as a pattern rather than one incident, and an agent can start from a
 fresh profile instead of redoing the same login. `fps browse supervise` reports
 the same block in the event that reopened a dead browser, and in its summary under
 `previous`, so an unattended run does not hide that the profile it reopened on may
-be missing writes. `fps browse state` reports whether that
+be missing writes. `fps browse endings` prints that history for one session and
+reports a dead browser's unread record as `unreported` without consuming it, so
+asking about a session does not cost the warning the next open would give.
+`fps browse state` reports whether that
 keeper is running and what it last applied, so a session whose pages are not the
-persona is visible without reading its log. `fps browse restart` replaces a keeper
+persona is visible without reading its log; it carries each session's `recent`
+endings and names the sessions whose kept endings cost writes twice or more under
+`costing_writes`, so a profile that keeps losing cookies is visible without
+reopening it. Its exit status still speaks only for the keepers. `fps browse restart` replaces a keeper
 that died or never applied against the same browser and tab, so a wedged session
 is recovered without losing its pages; `fps browse state` exits non-zero and
 names the session when a running keeper reports an error. `fps browse watch`

@@ -237,3 +237,40 @@ The record is read before `load_state` removes it, so the reopen reports the
 ending it was reopened over rather than the ending of the browser before it. A
 retry after a failed reopen reuses that warning instead of counting the death
 again, which is why `previous` is a map in the summary and a field on the event.
+
+### `fps browse endings` reads the record, `state` judges it
+
+A session opened, killed with SIGKILL after setting a cookie, reopened, killed
+again and reopened; `fps browse endings --session rec` then exited 0 with:
+
+```
+{"session": "rec", "window": 5,
+ "recent": {"endings": 2, "cost_writes": 2, "ended": ["no close", "no close"]},
+ "endings": [{"at": "2026-11-08T04:14:22Z", "ended_with": "no close", "pid": 7266},
+             {"at": "2026-11-08T04:14:24Z", "ended_with": "no close", "pid": 7290}]}
+```
+
+With that browser still running, `fps browse state` exited 0, `wedged` was empty,
+and it named the profile without calling the keeper broken:
+
+```
+costing_writes: ['rec']
+  rec {"cost_writes": 2, "ended": ["no close", "no close"], "endings": 2} keeper.running: True
+```
+
+A single cost-write ending is not named: one lost login is the incident `open`
+reports, two is the habit. The exit status still reflects only a keeper that is
+running and failing.
+
+`endings` does not consume the evidence. A browser (pid 7354) was killed with no
+close and the verb was run twice; both runs exited 0 with `endings: []` and:
+
+```
+"unreported": {"pid": 7354, "started": "2026-11-08T04:14:33Z",
+               "note": "this browser is gone and was never closed; the next open reports it as `no close`"}
+```
+
+The `open` after those reads still reported `ended_with: no close` with
+`recent: {"endings": 1, "cost_writes": 1, "ended": ["no close"]}` -- the record
+was left on disk for it, because a command that read only what happened must not
+be able to erase the warning the next one gives.

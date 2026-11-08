@@ -64,6 +64,17 @@
   a reopen between: the third warning carried `recent: {"endings": 3,
   "cost_writes": 3, "ended": ["no close", "no close", "no close"]}`.
 
+- `fps browse endings --session NAME` prints a session's kept endings, newest
+  last, with the same `recent` summary a warning carries, so the profile's record
+  can be read without reopening it. It reports a dead browser's unread record as
+  `unreported` and leaves it on disk, so asking does not consume the warning the
+  next `open` would give.
+
+- `fps browse state` carries each running session's `recent` endings and names the
+  sessions whose kept endings cost writes twice or more under `costing_writes`, so
+  a profile that keeps losing cookies is visible before it is reopened. The exit
+  status still reflects only a failing keeper.
+
 - `fps browse supervise` carries that warning when it reopens a dead browser: the
   reopen event and the run's summary both include `previous`, so an unattended run
   does not hide that the profile it reopened on may be missing writes. Measured by

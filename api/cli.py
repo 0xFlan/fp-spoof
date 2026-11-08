@@ -1345,6 +1345,11 @@ def build_parser() -> argparse.ArgumentParser:
         "state", help="list running sessions; exits 1 when a keeper is failing")
     browse_state.set_defaults(handler=cmd_browse)
 
+    browse_endings = browse_sub.add_parser(
+        "endings", help="the endings this session recorded, newest last")
+    _session_flag(browse_endings)
+    browse_endings.set_defaults(handler=cmd_browse)
+
     browse_restart = browse_sub.add_parser(
         "restart", help="replace a session's keeper without closing the browser")
     _session_flag(browse_restart)

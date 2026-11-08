@@ -327,6 +327,10 @@ def _stale_state(name: str) -> Optional[Dict[str, Any]]:
 # between redoing one login and abandoning a profile that keeps losing writes.
 ENDING_WINDOW = 5
 
+# Endings that cost writes, within the window, before `state` calls a profile
+# failing: one is the incident `open` already warns about, two is a habit.
+COSTING_WRITES = 2
+
 _UNSET = object()
 
 
@@ -362,15 +366,43 @@ def _record_ending(name: str, how: Dict[str, Any], pid: int,
     return endings
 
 
-def _with_recent(previous: Dict[str, Any],
-                 endings: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Attach the short history, so a session that keeps losing writes reads as a pattern."""
-    previous["recent"] = {
+def _recent(endings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """How many of the kept endings cost writes, and what they were, oldest first."""
+    return {
         "endings": len(endings),
         "cost_writes": sum(1 for entry in endings if entry.get("ended_with") != "clean"),
         "ended": [entry.get("ended_with") for entry in endings],
     }
+
+
+def _with_recent(previous: Dict[str, Any],
+                 endings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Attach the short history, so a session that keeps losing writes reads as a pattern."""
+    previous["recent"] = _recent(endings)
     return previous
+
+
+def endings(name: str) -> Dict[str, Any]:
+    """The endings this session recorded, so its profile can be judged without reopening it.
+
+    Read-only: a session record for a dead browser is reported as `unreported`
+    and left in place, because reading this verb must not consume the evidence
+    the next `open` reports as `no close`.
+    """
+    if not _name_ok(name):
+        raise BrowseError("%r is not a session name; use letters, digits, dot, dash" % name)
+    kept = _endings(name)
+    result: Dict[str, Any] = {"ok": True, "session": name, "window": ENDING_WINDOW,
+                              "endings": kept, "recent": _recent(kept)}
+    record = _stale_state(name)
+    if record and not _pid_alive(int(record.get("pid") or 0)):
+        result["unreported"] = {"pid": int(record.get("pid") or 0),
+                                "started": record.get("started"),
+                                "note": "this browser is gone and was never closed; the "
+                                        "next open reports it as `no close`"}
+    if not kept:
+        result["note"] = "no ending is recorded for this session yet"
+    return result
 
 
 def _previous_exit(name: str, record: Any = None) -> Optional[Dict[str, Any]]:
@@ -636,6 +668,9 @@ def list_sessions() -> List[Dict[str, Any]]:
             "started": state.get("started"),
             "url": state.get("last_url"),
             "keeper": keeper_report(path.stem, state),
+            # The same block `open` reports, so a profile that keeps losing
+            # writes is visible while its browser is still running.
+            "recent": _recent(_endings(path.stem)),
         })
     return found
 
@@ -1681,7 +1716,17 @@ def run(args: Any) -> Dict[str, Any]:
             # status is what a script reads, and the names say which one.
             wedged = [entry["session"] for entry in sessions
                       if entry["keeper"]["running"] and entry["keeper"].get("error")]
-            return {"ok": not wedged, "sessions": sessions, "wedged": wedged}
+            # `ok` and the exit status stay about keepers: a script that treats
+            # this verb's failure as "a keeper is broken" keeps working.  A
+            # profile whose endings keep costing writes is named separately.
+            costing = [entry["session"] for entry in sessions
+                       if entry["recent"]["cost_writes"] >= COSTING_WRITES]
+            summary = {"ok": not wedged, "sessions": sessions, "wedged": wedged}
+            if costing:
+                summary["costing_writes"] = costing
+            return summary
+        if command == "endings":
+            return endings(name)
         if command == "restart":
             return restart_keeper(name)
         if command == "watch":
