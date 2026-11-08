@@ -648,7 +648,7 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
 
 
 def list_sessions() -> List[Dict[str, Any]]:
-    """Every session whose browser is still alive; dead state files are removed."""
+    """Every session whose browser is still alive; a dead record becomes an ending."""
     found: List[Dict[str, Any]] = []
     for path in sorted(sessions_dir().glob("*.json")):
         try:
@@ -657,6 +657,10 @@ def list_sessions() -> List[Dict[str, Any]]:
             continue
         pid = int(state.get("pid") or 0)
         if not _pid_alive(pid):
+            # Listing must not be what erases a death: the record is the only
+            # proof this browser was never closed, and the next open reports it
+            # from the ending written here.
+            _record_ending(path.stem, {"signalled": None}, pid, "no close")
             path.unlink(missing_ok=True)
             continue
         found.append({

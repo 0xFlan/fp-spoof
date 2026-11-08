@@ -274,3 +274,22 @@ The `open` after those reads still reported `ended_with: no close` with
 `recent: {"endings": 1, "cost_writes": 1, "ended": ["no close"]}` -- the record
 was left on disk for it, because a command that read only what happened must not
 be able to erase the warning the next one gives.
+
+### Listing a dead session turns its record into an ending
+
+`fps browse state` prunes a session whose browser is gone, so it used to delete
+the only proof of that death without recording it: kill a browser, run `state`,
+and the next `open` said nothing. Now the listing writes the ending first. Open
+session `prune`, kill pid 8143 with SIGKILL, then:
+
+```
+fps browse state        exit 0 | sessions: []  costing_writes: None  wedged: []
+fps browse endings      exit 0 | recent: {"endings": 1, "cost_writes": 1, "ended": ["no close"]}
+                                 unreported: None
+fps browse open         exit 0 | previous: ended_with "no close",
+                                 recent: {"endings": 1, "cost_writes": 1, "ended": ["no close"]}
+```
+
+`unreported` is absent on the `endings` read because the listing had already
+recorded the death, which is the point: the record is consumed into the history
+once, by whichever command reaches it first, and no later read can undo it.

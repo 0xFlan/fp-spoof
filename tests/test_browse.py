@@ -452,6 +452,21 @@ def test_previous_exit_is_silent_about_a_clean_close(home):
     assert browse._previous_exit("clean") is None
 
 
+def test_state_does_not_erase_a_death_it_prunes(home, capsys):
+    """The listing is a read of the record, so it must not be what loses it."""
+    from api import cli
+
+    proc = _child()
+    proc.kill()
+    proc.wait(timeout=5)
+    browse._write_state("gone", {"pid": proc.pid, "port": 1, "cdp": "ws://x",
+                                 "started": "then"})
+    assert cli.main(["browse", "state"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"] == []
+    assert browse._endings("gone")[-1]["ended_with"] == "no close"
+    assert browse._previous_exit("gone")["recent"]["cost_writes"] == 1
+
+
 def test_endings_verb_shows_the_record_it_kept(home, capsys):
     from api import cli
 

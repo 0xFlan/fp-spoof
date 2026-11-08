@@ -73,7 +73,9 @@
 - `fps browse state` carries each running session's `recent` endings and names the
   sessions whose kept endings cost writes twice or more under `costing_writes`, so
   a profile that keeps losing cookies is visible before it is reopened. The exit
-  status still reflects only a failing keeper.
+  status still reflects only a failing keeper, and a dead browser's record is
+  written to the ending history before the listing prunes it, so listing cannot
+  erase the warning the next `open` would give.
 
 - `fps browse supervise` carries that warning when it reopens a dead browser: the
   reopen event and the run's summary both include `previous`, so an unattended run
