@@ -322,50 +322,102 @@ def _stale_state(name: str) -> Optional[Dict[str, Any]]:
     return state if isinstance(state, dict) else None
 
 
-def _last_exit_path(name: str) -> Path:
-    return sessions_dir() / name / "last-exit.json"
+# How many endings a session keeps.  One says how the last browser ended; a few
+# say whether ending badly is this session's habit, which is the difference
+# between redoing one login and abandoning a profile that keeps losing writes.
+ENDING_WINDOW = 5
+
+_UNSET = object()
 
 
-def _write_last_exit(name: str, how: Dict[str, Any], pid: int) -> None:
-    """Record how this session's browser ended, for the next `open` to report."""
-    path = _last_exit_path(name)
+def _endings_path(name: str) -> Path:
+    return sessions_dir() / name / "endings.json"
+
+
+def _endings(name: str) -> List[Dict[str, Any]]:
+    """The endings this session's closes recorded, oldest first."""
+    try:
+        raw = json.loads(_endings_path(name).read_text())
+    except (OSError, ValueError):
+        return []
+    items = raw.get("endings") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [entry for entry in items
+            if isinstance(entry, dict) and entry.get("ended_with")]
+
+
+def _record_ending(name: str, how: Dict[str, Any], pid: int,
+                   ended_with: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Append how this session's browser ended, keeping the last few, and return them."""
+    kind = ended_with or ("clean" if not how.get("signalled") else str(how["signalled"]))
+    endings = (_endings(name) + [{"at": _stamp(), "pid": pid, "ended_with": kind}])[-ENDING_WINDOW:]
+    path = _endings_path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(how, pid=pid, at=_stamp()), indent=2, default=str))
+    path.write_text(json.dumps({"endings": endings}, indent=2, default=str))
     try:
         path.chmod(0o600)
     except OSError:
         pass
+    return endings
 
 
-def _previous_exit(name: str) -> Optional[Dict[str, Any]]:
+def _with_recent(previous: Dict[str, Any],
+                 endings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Attach the short history, so a session that keeps losing writes reads as a pattern."""
+    previous["recent"] = {
+        "endings": len(endings),
+        "cost_writes": sum(1 for entry in endings if entry.get("ended_with") != "clean"),
+        "ended": [entry.get("ended_with") for entry in endings],
+    }
+    return previous
+
+
+def _previous_exit(name: str, record: Any = None) -> Optional[Dict[str, Any]]:
     """How the previous browser for this session ended, when that cost it writes.
 
     A session record still on disk means nothing closed that browser: `close`
-    removes the record only after the browser is gone.  Otherwise the note a
-    close leaves says whether the profile was written on the way out or the
-    browser had to be signalled, which is the difference measured in
-    ``docs/evidence/browse-keeper-session.md``.
+    removes the record only after the browser is gone.  A caller that read the
+    record before `load_state` removed it passes it in, so the evidence is the
+    record rather than whatever the files say afterwards.  Otherwise the endings
+    the closes recorded say whether the profile was written on the way out;
+    each death and each close adds one, and the last few come back as `recent`
+    so a browser killed again and again is a pattern and not a single note.
     """
-    record = _stale_state(name)
+    if record is None:
+        record = _stale_state(name)
     if record and not _pid_alive(int(record.get("pid") or 0)):
-        return {"ended_with": "no close", "pid": int(record.get("pid") or 0),
-                "started": record.get("started"), "writes_at_risk": True,
-                "note": "the previous browser ended without `fps browse close`, so "
-                        "cookies and storage it had not written are gone"}
-    try:
-        note = json.loads(_last_exit_path(name).read_text())
-    except (OSError, ValueError):
+        pid = int(record.get("pid") or 0)
+        endings = _record_ending(name, {"signalled": None}, pid, "no close")
+        return _with_recent(
+            {"ended_with": "no close", "pid": pid, "started": record.get("started"),
+             "writes_at_risk": True,
+             "note": "the previous browser ended without `fps browse close`, so "
+                     "cookies and storage it had not written are gone"},
+            endings)
+    endings = _endings(name)
+    if not endings:
         return None
-    if not isinstance(note, dict) or not note.get("signalled"):
+    latest = endings[-1]
+    kind = latest.get("ended_with")
+    if not kind or kind == "clean":
         return None
-    return {"ended_with": note["signalled"], "pid": note.get("pid"),
-            "at": note.get("at"), "writes_at_risk": True,
-            "note": "the previous browser was signalled (%s), which does not write "
-                    "the profile; cookies written just before it may be missing"
-                    % note["signalled"]}
+    if kind == "no close":
+        # Recorded from a death an earlier command reported; nothing has run on
+        # the profile since, so the warning still holds but is not a new death.
+        note = ("the previous browser ended without `fps browse close`, so cookies and "
+                "storage it had not written are gone")
+    else:
+        note = ("the previous browser was signalled (%s), which does not write "
+                "the profile; cookies written just before it may be missing" % kind)
+    return _with_recent(
+        {"ended_with": kind, "pid": latest.get("pid"), "at": latest.get("at"),
+         "writes_at_risk": True, "note": note},
+        endings)
 
 
-def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0) -> Dict[str, Any]:
+def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0,
+                   previous: Any = _UNSET) -> Dict[str, Any]:
     """Open a session's browser again after it died, on the same profile.
 
     The profile directory is the same one, so what Chrome had already written to
@@ -389,12 +441,14 @@ def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0) -> D
                           "written to the session record; run `fps browse open` again" % name)
     persona.setdefault("name", prior.get("persona"))
     _state_path(name).unlink(missing_ok=True)
-    # The record was the evidence this browser died unclosed; with it gone, a note
-    # from an older close would be reported as if it were this one's ending.
-    _last_exit_path(name).unlink(missing_ok=True)
+    # The endings are kept rather than cleared: the caller reports this death's
+    # warning and the history it belongs to, so the reopened session says the
+    # same thing `fps browse open` would instead of guessing again from files
+    # that have changed since the browser died.
     return open_session(name, persona, headless=bool(prior.get("headless")),
                         chrome=prior.get("chrome"),
-                        url=prior.get("last_url") or "about:blank", timeout=timeout)
+                        url=prior.get("last_url") or "about:blank", timeout=timeout,
+                        previous=previous)
 
 
 def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
@@ -412,6 +466,9 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
     deadline = started + duration if duration > 0 else None
     watched = list(names) if names is not None else None
     known: Dict[str, Dict[str, Any]] = {}
+    # The warning each reopened session was reopened over, so a caller reading
+    # the summary learns writes may be missing without parsing the event log.
+    reported: Dict[str, Dict[str, Any]] = {}
     events: List[Dict[str, Any]] = []
     gone: List[str] = []
     failing_since: Dict[str, Optional[float]] = {}
@@ -448,11 +505,19 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
                     # `load_state` removed the dead session's file, so keep the
                     # record here: a retry and the final report both need it.
                     known[name] = prior
+                    # Only the record proves this browser died unclosed, and only
+                    # the read that precedes `load_state` still has it; a retry
+                    # after that reports the ending already worked out.
+                    previous = reported.get(name)
+                    if record is not None:
+                        previous = _previous_exit(name, record=record)
+                    if previous:
+                        reported[name] = previous
                     now = time.time()
                     if now < next_try.get(name, 0.0):
                         continue
                     try:
-                        result = reopen_session(name, prior)
+                        result = reopen_session(name, prior, previous=previous)
                     except BrowseError as reopen_error:
                         result = {"ok": False, "error": str(reopen_error)}
                     restarts[name] = restarts.get(name, 0) + 1
@@ -463,6 +528,8 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
                              "action": "reopen: browser was gone",
                              "ok": bool(result.get("ok")), "pid": result.get("pid"),
                              "restarts": restarts[name], "error": result.get("error")}
+                    if previous:
+                        event["previous"] = previous
                     events.append(event)
                     _report_event(event)
                     if result.get("ok"):
@@ -540,6 +607,8 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
         "gone": gone,
         "unhealthy": unhealthy,
     }
+    if reported:
+        summary["previous"] = reported
     if unhealthy:
         summary["error"] = ("%d session(s) still without a clean reading: %s"
                             % (len(unhealthy), ", ".join(unhealthy)))
@@ -648,13 +717,17 @@ def open_session(
     proxy: Optional[str] = None,
     url: str = "about:blank",
     timeout: float = 30.0,
+    previous: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Start a persona browser that later commands attach to."""
     if not _name_ok(name):
         raise BrowseError("%r is not a session name; use letters, digits, dot, dash" % name)
     # Read this before `load_state`, which removes a dead session's record: that
-    # record is the evidence the previous browser was never closed.
-    previous = _previous_exit(name)
+    # record is the evidence the previous browser was never closed.  A reopen
+    # passes the ending its caller already read, so the same warning is reported
+    # once and the history keeps it for the next one.
+    if previous is _UNSET:
+        previous = _previous_exit(name)
     existing = None
     if _state_path(name).exists():
         try:
@@ -1579,7 +1652,7 @@ def close_session(name: str, purge: bool = False, timeout: float = 5.0) -> Dict[
                          "signalled, and its session record is kept so it can be found"
                          % state.get("pid"),
                 "how": stopped}
-    _write_last_exit(name, stopped, pid)
+    _record_ending(name, stopped, pid)
     _state_path(name).unlink(missing_ok=True)
     (sessions_dir() / name / "keeper.status").unlink(missing_ok=True)
     if purge:

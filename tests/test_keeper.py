@@ -312,8 +312,8 @@ def test_supervise_reopens_a_browser_that_died(home, monkeypatch):
                                                     "tz": "America/Denver"}})
     calls = []
 
-    def fake_reopen(name, prior, timeout=30.0):
-        calls.append((name, prior.get("last_url")))
+    def fake_reopen(name, prior, timeout=30.0, previous=None):
+        calls.append((name, prior.get("last_url"), (previous or {}).get("ended_with")))
         browse._write_state(name, dict(prior, pid=os.getpid(), keeper_pid=os.getpid()))
         _beat(home, name, {"applied_at": "2026-01-01T00:00:00Z",
                            "held": {"inner": [1600, 900]}, "error": None})
@@ -321,9 +321,11 @@ def test_supervise_reopens_a_browser_that_died(home, monkeypatch):
 
     monkeypatch.setattr(browse, "reopen_session", fake_reopen)
     result = browse.supervise(["dead"], interval=0.05, duration=0.4)
-    assert calls == [("dead", "https://example.com/inbox")]
+    assert calls == [("dead", "https://example.com/inbox", "no close")]
     assert result["events"][0]["action"] == "reopen: browser was gone"
     assert result["events"][0]["ok"] is True
+    assert result["events"][0]["previous"]["writes_at_risk"] is True
+    assert result["previous"]["dead"]["ended_with"] == "no close"
     assert result["ok"] is True and result["unhealthy"] == []
 
 

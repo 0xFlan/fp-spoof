@@ -197,7 +197,43 @@ localStorage entry, then SIGKILL to the browser pid with no `close` at all, then
 The launcher cannot tell a crash from a kill, so it reports the fact it can prove:
 the session record was still on disk when `open` ran, and `close` removes that
 record only after the browser is gone. A close that had to signal removes the
-record too, but leaves the signal in the note, so the next open reports
+record too, but leaves the signal in the ending, so the next open reports
 `sigterm` or `sigkill` instead. A clean close reports nothing, which is the row
 where `previous` is absent: the reopen has no reason to warn about writes it
 kept.
+
+### A session killed again and again reads as a pattern
+
+Same session, headless, one `eval` setting a `max-age` cookie and a localStorage
+entry before each kill, then SIGKILL to the browser pid with no `close`, four
+opens and three kills:
+
+| open | `previous.ended_with` | `previous.pid` | `previous.recent` |
+| --- | --- | --- | --- |
+| 1 | absent | — | — |
+| 2 | `no close` | 5080 | `{"endings": 1, "cost_writes": 1, "ended": ["no close"]}` |
+| 3 | `no close` | 5115 | `{"endings": 2, "cost_writes": 2, "ended": ["no close", "no close"]}` |
+| 4 | `no close` | 5148 | `{"endings": 3, "cost_writes": 3, "ended": ["no close", "no close", "no close"]}` |
+
+`endings.json` after those kills held exactly those three entries, each with the
+pid and the second it was recorded, and the clean `close` that ended the run added
+a `clean` entry, after which a further open would say nothing. Only the session
+record on disk adds a `no close` ending, and `load_state` removes that record, so
+one death is counted once however many commands read the session after it. Five
+endings are kept; the tests pin that a sixth push drops the oldest.
+
+### `supervise` says the same thing when it reopens a dead browser
+
+`open` on `https://example.com/?sup=1`, SIGKILL to the browser pid, then
+`fps browse supervise --session sup2 --for 6`:
+
+```
+exit=0 | summary ok: true, restarts: {"sup2": 1}
+summary previous: {"sup2": {"ended_with": "no close", "pid": 5215, "started": "2026-11-08T03:47:29Z", "writes_at_risk": true, "note": "the previous browser ended without `fps browse close`, ...", "recent": {"endings": 1, "cost_writes": 1, "ended": ["no close"]}}}
+event (one JSON line on stderr as well): {"at": "2026-11-08T03:47:31Z", "session": "sup2", "action": "reopen: browser was gone", "ok": true, "pid": 5236, "restarts": 1, "error": null, "previous": {...same block...}}
+```
+
+The record is read before `load_state` removes it, so the reopen reports the
+ending it was reopened over rather than the ending of the browser before it. A
+retry after a failed reopen reuses that warning instead of counting the death
+again, which is why `previous` is a map in the summary and a field on the event.

@@ -57,6 +57,18 @@
   A session whose proxy needed credentials is refused, not reopened blind,
   because those credentials are never written to the record.
 
+- A session keeps its last five endings instead of one note, so `fps browse open`
+  reports `previous.recent` -- how many of the kept endings cost writes and what
+  they were -- and a browser killed again and again reads as a pattern instead of a
+  single incident. Measured by killing the same session's browser three times with
+  a reopen between: the third warning carried `recent: {"endings": 3,
+  "cost_writes": 3, "ended": ["no close", "no close", "no close"]}`.
+
+- `fps browse supervise` carries that warning when it reopens a dead browser: the
+  reopen event and the run's summary both include `previous`, so an unattended run
+  does not hide that the profile it reopened on may be missing writes. Measured by
+  SIGKILLing a supervised session's browser and reading the event it emitted.
+
 - `fps browse close` asks Chrome to close instead of signalling it, and waits for
   it to exit, because a clean close is when the browser writes recent cookies and
   storage to the profile: a `max-age` cookie set immediately before `close` was

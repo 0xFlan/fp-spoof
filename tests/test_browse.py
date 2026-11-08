@@ -398,9 +398,12 @@ def test_close_takes_a_timeout_and_records_how_it_ended(home, monkeypatch):
     result = browse.close_session("slow", timeout=0.4)
     assert seen["timeout"] == 0.4
     assert result["ok"] is True and result["how"]["signalled"] == "sigterm"
-    note = json.loads((browse.sessions_dir() / "slow" / "last-exit.json").read_text())
-    assert note["signalled"] == "sigterm" and note["pid"] == os.getpid()
-    assert browse._previous_exit("slow")["ended_with"] == "sigterm"
+    endings = json.loads((browse.sessions_dir() / "slow" / "endings.json").read_text())["endings"]
+    assert endings[-1]["ended_with"] == "sigterm" and endings[-1]["pid"] == os.getpid()
+    previous = browse._previous_exit("slow")
+    assert previous["ended_with"] == "sigterm"
+    assert previous["recent"]["ended"] == ["sigterm"]
+    assert previous["recent"]["cost_writes"] == 1
     shutil.rmtree(browse.sessions_dir() / "slow", ignore_errors=True)
 
 
@@ -426,8 +429,32 @@ def test_previous_exit_names_a_browser_nothing_closed(home):
 def test_previous_exit_is_silent_about_a_clean_close(home):
     assert browse._previous_exit("fresh") is None
     browse.sessions_dir().mkdir(parents=True, exist_ok=True)
-    browse._write_last_exit("clean", {"exited": True, "asked": True, "signalled": None}, 1)
+    browse._record_ending("clean", {"exited": True, "asked": True, "signalled": None}, 1)
+    assert browse._endings("clean")[-1]["ended_with"] == "clean"
     assert browse._previous_exit("clean") is None
+
+
+def test_endings_keep_only_the_last_few(home):
+    for kind in ("sigterm", "clean", "sigkill", "clean", "sigkill", "clean"):
+        browse._record_ending("many", {"signalled": None if kind == "clean" else kind}, 7)
+    assert [entry["ended_with"] for entry in browse._endings("many")] == [
+        "clean", "sigkill", "clean", "sigkill", "clean"]
+    assert browse._previous_exit("many") is None, "a clean last ending says nothing"
+
+
+def test_repeated_deaths_read_as_a_pattern(home):
+    """Each death is one ending, so a session killed again and again is visible as such."""
+    previous = None
+    for _ in range(3):
+        proc = _child()
+        proc.kill()
+        proc.wait(timeout=5)
+        browse._write_state("habit", {"pid": proc.pid, "port": 1, "cdp": "ws://x",
+                                      "started": "then"})
+        previous = browse._previous_exit("habit")
+        browse._state_path("habit").unlink()
+    assert previous["recent"] == {"endings": 3, "cost_writes": 3,
+                                  "ended": ["no close", "no close", "no close"]}
 
 
 @pytest.mark.skipif(chrome_path() is None, reason="no Chromium-family browser is installed")

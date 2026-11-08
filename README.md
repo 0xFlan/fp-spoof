@@ -714,6 +714,7 @@ fps browse read
 fps browse restart         # new keeper for this session; the browser and its tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it never does
 fps browse supervise       # replace keepers that die or wedge, and reopen a dead browser
+                           #   a reopen's `previous` warning is in its events and summary
 fps browse close           # close the browser; it writes its profile on the way out
                            #   --timeout SECONDS waits that long before any signal
 ```
@@ -733,13 +734,18 @@ used to, and `fps browse close` stops it by asking Chrome to close, which is whe
 writes cookies and storage to the profile; only a browser that will not close is
 signalled, and a browser that survives both keeps its session record rather than
 being orphaned under a deleted name. `fps browse close --timeout SECONDS` sets how
-long that wait is, for a browser slow to write a large profile. Each close records
-how its browser ended, so the next `fps browse open` reports a `previous` block
-when that ending cost writes: `ended_with: sigterm` or `sigkill` for a browser that
-had to be signalled, and `ended_with: no close` when the session record was still
-on disk because nothing closed that browser at all. Both carry `writes_at_risk` and
-a `note`, so an agent knows the profile may have lost its last cookies before it
-decides a site logged it out. `fps browse state` reports whether that
+long that wait is, for a browser slow to write a large profile. Each close and each
+death records how that browser ended, keeping the last five, so the next
+`fps browse open` reports a `previous` block when the ending cost writes:
+`ended_with: sigterm` or `sigkill` for a browser that had to be signalled, and
+`ended_with: no close` when the session record was still on disk because nothing
+closed that browser at all. Both carry `writes_at_risk`, a `note`, and `recent` --
+the kept endings and how many of them cost writes -- so a session killed again and
+again reads as a pattern rather than one incident, and an agent can start from a
+fresh profile instead of redoing the same login. `fps browse supervise` reports
+the same block in the event that reopened a dead browser, and in its summary under
+`previous`, so an unattended run does not hide that the profile it reopened on may
+be missing writes. `fps browse state` reports whether that
 keeper is running and what it last applied, so a session whose pages are not the
 persona is visible without reading its log. `fps browse restart` replaces a keeper
 that died or never applied against the same browser and tab, so a wedged session

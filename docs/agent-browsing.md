@@ -139,6 +139,7 @@ fps browse state           # sessions that are still running; exits 1 if a keepe
 fps browse restart         # replace a dead or wedged keeper; browser and tabs stay
 fps browse watch           # block until the keeper holds the persona; exits 1 if it cannot
 fps browse supervise --for 60  # replace keepers that die or wedge, reopen a dead browser
+                               # a reopen carries the `previous` warning an `open` would give
 fps browse close [--purge] [--timeout 5]
                                # ask Chrome to close, so it writes its profile; signals only if it will not
 ```
