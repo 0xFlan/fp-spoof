@@ -11,12 +11,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit
 
 from fix.reconcile import describe, reconcile
 from fix.redact import redact_persona
-from fpr import assets, catalog, egress, geo as geodata, net, vpn
+from fpr import assets, catalog, egress, geo as geodata, net, proxypool, vpn
 from fpr.fingerprint import entropy_bits, gen, mean_distance
 from fpr.socks import Socks5Relay, SocksRelayError
 from fpr.version import version as package_version
@@ -118,7 +118,11 @@ def write_mirror(extra: Optional[Dict[str, Dict[str, Any]]] = None,
     personas: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         persona = row.get("persona") or {}
-        personas[row["name"]] = redact_persona(persona)
+        shown = redact_persona(persona)
+        # The popup and the proxy hook key on the stored name; the baked file
+        # always carried it, but a rolled persona is generated without one.
+        shown["name"] = row["name"]
+        personas[row["name"]] = shown
     if extra:
         personas.update({name: redact_persona(persona) for name, persona in extra.items()})
     write_geo_mirror()
@@ -194,6 +198,7 @@ def cmd_gen(args: argparse.Namespace) -> int:
 
     created: List[Dict[str, Any]] = []
     rejected: List[tuple] = []
+    used_screens: Dict[str, Set[Tuple[int, int, float]]] = {}
     for browser, platform in combos:
         # `--all` must leave the popup's screen bundle with a real desktop
         # choice. One seed per pair used to select the same 1600x900 tuple for
@@ -202,15 +207,30 @@ def cmd_gen(args: argparse.Namespace) -> int:
         variants = max(args.count, 2) if args.all and platform != "ios" else args.count
         for index in range(variants):
             seed = args.seed + index
+            named = args.name if (args.name and args.count == 1 and len(combos) == 1) else None
+            if not named:
+                # `--count 1` twice used to draw seed 0 twice and overwrite the
+                # first profile: a pool could not grow by one.  Walk to the
+                # first free name instead.
+                while store.get("%s-%s-%04d" % (browser, platform, seed)) is not None:
+                    seed += 1
             persona = gen(
-                random.Random(seed), browser, platform
+                random.Random(seed), browser, platform,
+                avoid_screens=used_screens.get(platform),
             )
             ok, details = acceptance(persona)
             if not ok:
                 rejected.append(("%s/%s seed=%d" % (browser, platform, seed), details.get("reason")))
                 continue
+            used_screens.setdefault(platform, set()).add(
+                (int(persona["screenX"]), int(persona["screenY"]), float(persona["pixelRatio"]))
+            )
             name = args.name if (args.name and args.count == 1 and len(combos) == 1) else "%s-%s-%04d" % (browser, platform, seed)
             persona["name"] = name
+            if getattr(args, "route", True):
+                # Only when the pool has a free, verified entry: a persona is
+                # still usable without one, it just keeps the host's exit.
+                proxypool.take(persona)
             store.upsert(
                 name=name,
                 pool=args.pool,
@@ -737,12 +757,10 @@ def cmd_proxy(args: argparse.Namespace) -> int:
         print("error: no profile named %r" % args.name, file=sys.stderr)
         return 1
     persona = dict(row.get("persona") or {})
-    if args.clear:
-        persona["proxy"] = None
-    elif args.system:
-        persona["proxy"] = net.system()
-    elif args.direct:
-        persona["proxy"] = net.direct()
+    if args.clear or args.system or args.direct:
+        persona["proxy"] = None if args.clear else (net.system() if args.system else net.direct())
+        persona.pop("proxyUrl", None)
+        persona.pop("proxyMeta", None)
     else:
         raw = args.url
         if raw is None:
@@ -771,6 +789,24 @@ def cmd_proxy(args: argparse.Namespace) -> int:
             print("error: %s" % ", ".join(problems), file=sys.stderr)
             return 1
         persona["proxy"] = proxy
+        try:
+            persona["proxyUrl"] = proxypool.to_url(proxy)
+        except proxypool.PoolError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 1
+        persona.pop("proxyMeta", None)
+        if not getattr(args, "no_check", False):
+            try:
+                result = proxypool.probe(persona["proxyUrl"])
+            except proxypool.PoolError as exc:
+                print("warning: route did not answer (%s); kept unverified" % exc,
+                      file=sys.stderr)
+                proxypool._record(persona["proxyUrl"], {"ok": False, "error": str(exc)})
+            else:
+                proxypool._record(persona["proxyUrl"], {"ok": True, **result})
+                persona["proxyMeta"] = {"ip": result["ip"], "country": result.get("country"),
+                                        "city": result.get("city"),
+                                        "checked": result.get("checked")}
 
     store.upsert(
         name=args.name,
@@ -808,24 +844,140 @@ def cmd_egress(args: argparse.Namespace) -> int:
     if row is None:
         print("error: no profile named %r" % args.name, file=sys.stderr)
         return 1
-    try:
-        result = egress.compare({}, row.get("persona") or {}, endpoint=args.endpoint)
-    except egress.EgressError as exc:
-        print("error: %s" % exc, file=sys.stderr)
-        return 1
+    persona = row.get("persona") or {}
+    if args.browser:
+        from launcher import browse
+
+        try:
+            cdp, _ = browse._connect(args.browser)
+        except browse.BrowseError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 1
+        try:
+            result = egress.audit(cdp, persona, endpoint=args.endpoint)
+        finally:
+            cdp.close()
+    else:
+        proxy = None if args.direct else persona.get("proxy")
+        try:
+            result = egress.compare({}, persona, endpoint=args.endpoint, proxy=proxy)
+        except egress.EgressError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 1
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        status = result.get("status")
+        observed = result["observed"]
+        print("status   %s%s" % (status, "  (live browser)" if args.browser else ""))
+        print("egress   %s  %s, %s  %s" % (observed["ip"], observed["city"],
+                                          observed["country"], observed["org"] or ""))
+        persona_view = result["persona"]
+        print("persona  %s  %s" % (persona_view["city"], persona_view["timezone"]))
+        if result.get("expected_ip"):
+            print("expected %s" % result["expected_ip"])
+        if result["distance_km"] is not None:
+            print("distance %d km" % result["distance_km"])
+        for note in result["notes"]:
+            print("note     %s" % note)
+    return 0 if result.get("status") in ("match", "direct", "unverified") else 1
+
+
+def cmd_pool(args: argparse.Namespace) -> int:
+    command = getattr(args, "pool_command", None)
+    if command is None:
+        print("error: pass add, list, check, assign, remove, clear or clear-blocks", file=sys.stderr)
+        return 2
+    if command == "add":
+        result = proxypool.add(args.urls, keep_dead=args.keep_dead)
+        print("added %d route(s); %d dead, %d invalid, %d duplicate; %d in pool"
+              % (result["added"], len(result["dead"]), len(result["invalid"]),
+                 len(result["duplicate"]), result["total"]))
+        for item in result["dead"]:
+            print("dead     %s  %s" % (item["url"], item["error"]))
+        for item in result["invalid"]:
+            print("invalid  %s  %s" % (item["url"], item["error"]))
+        return 0 if result["added"] else 1
+    if command == "clear-blocks":
+        proxypool.clear_blocks()
+        print("cleared per-host route cooldowns")
         return 0
-    observed = result["observed"]
-    print("egress   %s  %s, %s  %s" % (observed["ip"], observed["city"],
-                                      observed["country"], observed["org"] or ""))
-    persona = result["persona"]
-    print("persona  %s  %s" % (persona["city"], persona["timezone"]))
-    if result["distance_km"] is not None:
-        print("distance %d km" % result["distance_km"])
-    for note in result["notes"]:
-        print("note     %s" % note)
-    return 0
+    if command == "list":
+        entries = proxypool.entries()
+        if args.json:
+            view = [{key: entry[key] for key in ("display", "claimed_by")}
+                    | entry["meta"] for entry in entries]
+            print(json.dumps(view, indent=2, sort_keys=True))
+            return 0
+        if not entries:
+            print("pool is empty; add provider URLs with `fps pool add URL`")
+            return 0
+        for entry in entries:
+            meta = entry["meta"]
+            detail = ("%s %s" % (meta.get("ip"), meta.get("country") or "")
+                      if meta.get("status") in ("ok", "stale") else meta.get("status"))
+            holder = (" -> %s" % entry["claimed_by"]) if entry["claimed_by"] else ""
+            print("%-52s %-22s%s" % (entry["display"], detail, holder))
+        return 0
+    if command == "check":
+        results = proxypool.recheck()
+        bad = [item for item in results if item["status"] != "ok"]
+        if args.json:
+            print(json.dumps(results, indent=2, sort_keys=True))
+        else:
+            for item in results:
+                print("%-8s %s%s" % (item["status"], item["url"],
+                                     ("  (held by %s)" % item["claimed_by"])
+                                     if item.get("claimed_by") else ""))
+                if item["status"] == "changed":
+                    print("         was %s, now %s" % (item.get("previous"), item.get("ip")))
+                if item.get("error"):
+                    print("         %s" % item["error"])
+        return 1 if bad else 0
+    if command == "assign":
+        names = list(args.names)
+        if args.all:
+            names += [str(row.get("name")) for row in store.list_profiles()
+                      if not (row.get("persona") or {}).get("proxy")
+                      and str(row.get("name")) not in names]
+        if not names:
+            print("error: pass persona names or --all", file=sys.stderr)
+            return 2
+        assigned = 0
+        for name in names:
+            row = store.get(name)
+            if row is None:
+                print("error: no profile named %r" % name, file=sys.stderr)
+                continue
+            persona = dict(row.get("persona") or {})
+            if persona.get("proxy") and not args.force:
+                print("%s has a route already (use --force)" % name, file=sys.stderr)
+                continue
+            old = persona.get("proxyUrl")
+            entry = proxypool.take(persona, avoid={old} if old else ())
+            if entry is None:
+                print("%s: no free route left in the pool" % name, file=sys.stderr)
+                continue
+            store.upsert(name=name, pool=row.get("pool") or "default",
+                         browser=row.get("browser") or "chrome",
+                         platform=row.get("platform") or "windows",
+                         entropy=float(row.get("entropy_bits") or 0.0),
+                         fpjs=float(row.get("score") or 0.0), persona=persona)
+            assigned += 1
+            print("%s -> %s (%s)" % (name, entry["display"],
+                                     entry["meta"].get("ip") or "unverified"))
+        if assigned:
+            write_mirror()
+        return 0 if assigned else 1
+    if command == "remove":
+        print("removed %d route(s)" % proxypool.prune(args.urls))
+        return 0
+    if command == "clear":
+        proxypool.clear()
+        print("pool cleared")
+        return 0
+    print("error: unknown pool command %r" % command, file=sys.stderr)
+    return 2
 
 
 def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any],
@@ -837,6 +989,7 @@ def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any
     used, 1 when a page was refused or blocked, 0 otherwise.
     """
     from fpr.agent import looks_blocked
+    from launcher.browse import EVADABLE as ROUTE_BLOCK_KINDS, classify_block
     from launcher.launch import LaunchError, render
 
     failed = False
@@ -862,19 +1015,49 @@ def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any
                 if not args.json:
                     print("       %s" % report[-1]["reason"])
                 continue
-        try:
-            rendered = render(
-                persona, url, headless=not args.headful, chrome=args.chrome,
-                proxy=proxy, wait=args.wait, timeout=args.timeout,
-            )
-        except LaunchError as exc:
-            print("error: %s" % exc, file=sys.stderr)
-            return 2
+        attempts: List[str] = []
+        route_label = persona.get("proxyUrl") or "direct"
+        tries = 1
+        blocked = False
+        while True:
+            try:
+                rendered = render(
+                    persona, url, headless=not args.headful, chrome=args.chrome,
+                    proxy=proxy, wait=args.wait, timeout=args.timeout,
+                )
+            except LaunchError as exc:
+                print("error: %s" % exc, file=sys.stderr)
+                return 2
+            html = str(rendered.get("html") or "")
+            status = rendered.get("status")
+            blocked = bool(html) and looks_blocked(html)
+            numeric = int(status) if isinstance(status, int) else None
+            route_kind = None
+            if blocked:
+                kind = classify_block({"status": numeric, "title": rendered.get("title"),
+                                       "text": html[:20000]}) or {}
+                route_kind = kind.get("kind")
+            refused = blocked and (route_kind in ROUTE_BLOCK_KINDS or numeric is not None)
+            if not (args.evade and refused and tries < 3):
+                break
+            person = str(persona.get("name") or "")
+            row = store.get(person) if person else None
+            if row is None or not (persona.get("proxyUrl") or args.proxy):
+                break
+            from fpr import proxypool
+            host = (parts.hostname or "").lower()
+            current = persona.get("proxyUrl")
+            if current:
+                proxypool.cool(host, current)
+            held = ({current} if current else set()) | set(proxypool.cooled(host))
+            entry = proxypool.take(persona, avoid=held)
+            if entry is None:
+                break
+            attempts.append("%s -> %s" % (route_label, net.proxy_url(entry["proxy"])))
+            route_label = entry["url"]
+            proxy = net.parse(entry["url"])
+            tries += 1
 
-        html = str(rendered.get("html") or "")
-        status = rendered.get("status")
-        blocked = bool(html) and looks_blocked(html)
-        numeric = int(status) if isinstance(status, int) else None
         ok = not blocked and (numeric is None or 200 <= numeric < 300)
         notes: List[str] = []
         if blocked:
@@ -896,7 +1079,8 @@ def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any
             "status": numeric,
             "ok": ok,
             "blocked": blocked,
-            "attempts": 1,
+            "attempts": tries,
+            "routes": attempts,
             "bytes": len(html.encode("utf-8")),
             "waited": 0.0,
             "from_cache": False,
@@ -910,7 +1094,8 @@ def _agent_render(args: argparse.Namespace, fetcher: Any, persona: Dict[str, Any
                 "platform": persona.get("platform"),
                 "proxy": net.describe(proxy) if proxy else net.describe(persona.get("proxy")),
             },
-            "reason": "the page reads like a challenge or block page" if blocked else None,
+            "reason": ("the page still reads like a challenge or block page after %d route(s)"
+                       % tries) if blocked else None,
             "notes": notes,
         })
         if not args.json:
@@ -1036,8 +1221,8 @@ def cmd_browse(args: argparse.Namespace) -> int:
 
     The browser outlives the command: each verb attaches to it, does one thing
     and exits, so an agent loops on plain shell calls instead of holding a
-    protocol session open.  Nothing of ours stays running, and no daemon or
-    account is involved -- Chrome is the only process kept alive.
+    protocol session open.  Chrome is the only process kept alive; an optional
+    login job runs the supervisor loop, and nothing needs an account.
     """
     from launcher import browse
 
@@ -1082,6 +1267,24 @@ def _next_profile_name(browser: str, platform: str) -> str:
         if name.startswith(prefix) and name[len(prefix):].isdigit():
             highest = max(highest, int(name[len(prefix):]))
     return "%s%04d" % (prefix, highest + 1)
+
+
+def cmd_autostart(args: argparse.Namespace) -> int:
+    """Install, remove or inspect the login job that owns the supervisor."""
+    from launcher import autostart
+
+    try:
+        if args.autostart_command == "install":
+            result = autostart.install()
+        elif args.autostart_command == "remove":
+            result = autostart.remove()
+        else:
+            result = autostart.status()
+    except autostart.AutostartError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result.get("ok", True) else 1
 
 
 def cmd_roll(args: argparse.Namespace) -> int:
@@ -1154,6 +1357,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--pool", default="default")
     gen.add_argument("--name", default=None)
     gen.add_argument("--json", action="store_true")
+    gen.add_argument("--no-route", dest="route", action="store_false",
+                     help="do not claim an egress route from the pool")
     gen.add_argument("--no-sync", action="store_true", help="do not refresh extension/personas.json")
     gen.set_defaults(handler=cmd_gen)
 
@@ -1248,6 +1453,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="route like the OS does (this is what lets an OS VPN apply)")
     proxy_cmd.add_argument("--direct", action="store_true", help="ignore the system proxy")
     proxy_cmd.add_argument("--clear", action="store_true", help="remove the proxy entirely")
+    proxy_cmd.add_argument("--no-check", action="store_true",
+                           help="do not probe the route before storing it")
     proxy_cmd.set_defaults(handler=cmd_proxy)
 
     vpn_cmd = sub.add_parser("vpn", help="report VPN clients detected on this machine")
@@ -1260,7 +1467,38 @@ def build_parser() -> argparse.ArgumentParser:
     egress_cmd.add_argument("name")
     egress_cmd.add_argument("--json", action="store_true")
     egress_cmd.add_argument("--endpoint", default=egress.ENDPOINT)
+    egress_cmd.add_argument("--browser", default=None, metavar="SESSION",
+                            help="ask the running browser what IP it actually exits from "
+                                 "and gather ICE candidates (default: probe through the route)")
+    egress_cmd.add_argument("--direct", action="store_true",
+                            help="ignore the route and measure the host's own IP")
     egress_cmd.set_defaults(handler=cmd_egress)
+
+    pool_cmd = sub.add_parser("pool", help="manage the egress route pool")
+    pool_sub = pool_cmd.add_subparsers(dest="pool_command")
+    pool_add = pool_sub.add_parser("add", help="add provider URLs and probe them")
+    pool_add.add_argument("urls", nargs="+", metavar="URL")
+    pool_add.add_argument("--keep-dead", action="store_true",
+                          help="store a route even when its probe fails")
+    pool_add.set_defaults(handler=cmd_pool)
+    pool_list = pool_sub.add_parser("list", help="routes, their status and holder")
+    pool_list.add_argument("--json", action="store_true")
+    pool_list.set_defaults(handler=cmd_pool)
+    pool_check = pool_sub.add_parser("check", help="probe routes again (claimed ones included)")
+    pool_check.add_argument("--json", action="store_true")
+    pool_check.set_defaults(handler=cmd_pool)
+    pool_assign = pool_sub.add_parser("assign", help="claim a route for stored personas")
+    pool_assign.add_argument("names", nargs="*", metavar="NAME")
+    pool_assign.add_argument("--all", action="store_true", help="every persona without a route")
+    pool_assign.add_argument("--force", action="store_true", help="replace an existing route")
+    pool_assign.set_defaults(handler=cmd_pool)
+    pool_rm = pool_sub.add_parser("remove", help="drop routes from the pool")
+    pool_rm.add_argument("urls", nargs="+", metavar="URL")
+    pool_rm.set_defaults(handler=cmd_pool)
+    pool_clear = pool_sub.add_parser("clear", help="empty the pool")
+    pool_sub.add_parser("clear-blocks", help="forget per-host route cooldowns")
+    pool_clear.set_defaults(handler=cmd_pool)
+    pool_cmd.set_defaults(handler=cmd_pool)
 
     agent_cmd = sub.add_parser("agent", help="fetch URLs with an automated client")
     agent_cmd.add_argument("urls", nargs="+", metavar="URL")
@@ -1288,6 +1526,8 @@ def build_parser() -> argparse.ArgumentParser:
                            help="with --render, browser binary (default: the installed one)")
     agent_cmd.add_argument("--proxy", default=None,
                            help="override the persona's route: scheme://[user:pass@]host:port")
+    agent_cmd.add_argument("--evade", action="store_true",
+                           help="on a 403/429 or a challenge, retry on the next free route (needs --persona)")
     agent_cmd.add_argument("--json", action="store_true")
     agent_cmd.set_defaults(handler=cmd_agent)
 
@@ -1330,7 +1570,14 @@ def build_parser() -> argparse.ArgumentParser:
     browse_sub = browse_cmd.add_subparsers(dest="browse_command", required=True)
 
     browse_open = browse_sub.add_parser("open", help="start a persona browser and keep it running")
-    browse_open.add_argument("--persona", required=True)
+    browse_open.add_argument("--persona",
+                             help="stored persona to open (default: --fresh draws one)")
+    browse_open.add_argument("--fresh", action="store_true",
+                             help="draw, score and store a new persona in one step")
+    browse_open.add_argument("--browser", default=None,
+                             help="with --fresh: browser family (default chrome)")
+    browse_open.add_argument("--platform", default=None,
+                             help="with --fresh: platform (default mac)")
     _session_flag(browse_open)
     browse_open.add_argument("--url", default="about:blank")
     browse_open.add_argument("--headless", action="store_true",
@@ -1338,6 +1585,11 @@ def build_parser() -> argparse.ArgumentParser:
     browse_open.add_argument("--chrome", default=None)
     browse_open.add_argument("--proxy", default=None,
                              help="override the persona route: scheme://host:port")
+    browse_open.add_argument("--no-route", action="store_true",
+                             help="with --fresh: do not claim a route from the pool")
+    browse_open.add_argument("--check-route", dest="check_route", action="store_true",
+                             default=True, help="verify the exit IP after opening (default)")
+    browse_open.add_argument("--no-check-route", dest="check_route", action="store_false")
     browse_open.add_argument("--timeout", type=float, default=30.0)
     browse_open.set_defaults(handler=cmd_browse)
 
@@ -1370,6 +1622,8 @@ def build_parser() -> argparse.ArgumentParser:
                                   help="seconds between checks (default 2)")
     browse_supervise.add_argument("--grace", type=float, default=3.0,
                                   help="seconds a wedged keeper may try to recover before it is replaced")
+    browse_supervise.add_argument("--wait", action="store_true",
+                                  help="keep running when no session exists yet (for autostart)")
     browse_supervise.add_argument("--for", dest="duration", type=float, default=0.0,
                                   help="stop after this many seconds (default: run until no session is left)")
     browse_supervise.set_defaults(handler=cmd_browse)
@@ -1378,6 +1632,8 @@ def build_parser() -> argparse.ArgumentParser:
     browse_go.add_argument("url")
     _session_flag(browse_go)
     browse_go.add_argument("--timeout", type=float, default=30.0)
+    browse_go.add_argument("--evade", action="store_true",
+                           help="on a 403/429, move to another exit and retry once")
     browse_go.set_defaults(handler=cmd_browse)
 
     browse_snapshot = browse_sub.add_parser("snapshot", help="the text, elements and refs on screen")
@@ -1452,6 +1708,80 @@ def build_parser() -> argparse.ArgumentParser:
     browse_close.add_argument("--timeout", type=float, default=5.0,
                               help="seconds to wait for the browser to close before signalling it")
     browse_close.set_defaults(handler=cmd_browse)
+
+    browse_wipe = browse_sub.add_parser(
+        "wipe", help="drop cookies, storage and cache of the open page's sites")
+    _session_flag(browse_wipe)
+    browse_wipe.add_argument("--origin", action="append",
+                             help="origin to clear as well (repeatable); default: every loaded origin")
+    browse_wipe.set_defaults(handler=cmd_browse)
+
+    browse_solve = browse_sub.add_parser("solve", help="clear a captcha on the current page")
+    _session_flag(browse_solve)
+    browse_solve.add_argument("--timeout", type=float, default=20.0,
+                              help="seconds to watch for a click to take (default 20)")
+    browse_solve.add_argument("--service", dest="provider",
+                              choices=("2captcha", "capsolver", "anticaptcha"),
+                              help="solving service for image grids (default: $FPS_CAPTCHA_PROVIDER or 2captcha)")
+    browse_solve.add_argument("--key", help="service API key (default: $FPS_CAPTCHA_KEY)")
+    browse_solve.add_argument("--no-service", action="store_true",
+                              help="only click or hold; never call a service")
+    browse_solve.add_argument("--service-timeout", type=float, default=120.0,
+                              help="seconds to wait on the service (default 120)")
+    browse_solve.set_defaults(handler=cmd_browse)
+
+    browse_swap = browse_sub.add_parser(
+        "swap", help="different persona, fresh profile, same page")
+    _session_flag(browse_swap)
+    browse_swap.add_argument("--persona", help="persona to move to (default: an unused one, least used first)")
+    browse_swap.add_argument("--exclude", action="append",
+                             help="persona name another session is about to use (repeatable)")
+    browse_swap.add_argument("--keep-profile", action="store_true",
+                             help="keep the old profile instead of deleting it")
+    browse_swap.add_argument("--blank", action="store_true",
+                             help="open about:blank instead of the page that was up")
+    browse_swap.add_argument("--headless", dest="headless", action="store_true", default=None,
+                             help="run the new browser headless")
+    browse_swap.add_argument("--visible", dest="headless", action="store_false",
+                             help="run the new browser with its window")
+    browse_swap.add_argument("--chrome", help="Chrome binary to use for the new browser")
+    browse_swap.add_argument("--proxy", help="proxy for the new browser (overrides the route pool)")
+    browse_swap.add_argument("--keep-route", action="store_true",
+                             help="keep the old exit IP (default: claim a new route from the pool)")
+    browse_swap.add_argument("--reroute", action="store_true",
+                             help="also replace a route the incoming persona carries")
+    browse_swap.add_argument("--timeout", type=float, default=30.0,
+                             help="seconds to wait for the old browser to close and the new one to start")
+    browse_swap.set_defaults(handler=cmd_browse)
+
+    browse_stream = browse_sub.add_parser(
+        "stream", help="list the page's media streams; --play opens the first in a player")
+    _session_flag(browse_stream)
+    browse_stream.add_argument("--seconds", type=float, default=20.0,
+                               help="seconds to watch the page's network requests (default 20)")
+    browse_stream.add_argument("--play", action="store_true",
+                               help="start the first stream in mpv/ffplay/vlc through the session route")
+    browse_stream.add_argument("--player", help="player binary (default: mpv, ffplay or vlc found)")
+    browse_stream.set_defaults(handler=cmd_browse)
+
+    browse_evade = browse_sub.add_parser(
+        "evade", help="move the same session to another exit and retry the page")
+    _session_flag(browse_evade)
+    browse_evade.add_argument("--force", action="store_true",
+                              help="move even when the page is not a 403/429 or a challenge")
+    browse_evade.add_argument("--chrome", help="Chrome binary to use for the retry")
+    browse_evade.add_argument("--timeout", type=float, default=30.0,
+                              help="seconds to wait for the close and the new browser (default 30)")
+    browse_evade.set_defaults(handler=cmd_browse)
+
+    autostart_cmd = sub.add_parser(
+        "autostart", help="start the supervisor at login (launchd / systemd user unit)")
+    autostart_sub = autostart_cmd.add_subparsers(dest="autostart_command", required=True)
+    for action, text in (("install", "write and load the login job"),
+                         ("remove", "unload and delete the login job"),
+                         ("status", "report whether the job is installed and running")):
+        job = autostart_sub.add_parser(action, help=text)
+        job.set_defaults(handler=cmd_autostart, autostart_command=action)
 
     return parser
 

@@ -100,7 +100,7 @@ def _run(args, env):
 
 def test_cli_generates_every_combo(temp_home):
     env = dict(os.environ, FPSPOOF_HOME=str(temp_home / "home"))
-    result = _run(["gen", "--all", "--json"], env)
+    result = _run(["gen", "--all", "--json", "--no-sync"], env)
     assert result.returncode == 0, result.stderr
     created = json.loads(result.stdout)
     # Two whole-persona screen variants per desktop pair, plus one iOS
@@ -124,7 +124,7 @@ def test_cli_generates_every_combo(temp_home):
 
 def test_cli_validate_and_export(temp_home):
     env = dict(os.environ, FPSPOOF_HOME=str(temp_home / "home"))
-    assert _run(["gen", "-n", "3"], env).returncode == 0
+    assert _run(["gen", "-n", "3", "--no-sync"], env).returncode == 0
     validate = _run(["validate", "--json"], env)
     assert validate.returncode == 0, validate.stderr
     report = json.loads(validate.stdout)
@@ -139,7 +139,7 @@ def test_cli_validate_and_export(temp_home):
 
 def test_cli_rejects_impossible_combo(temp_home):
     env = dict(os.environ, FPSPOOF_HOME=str(temp_home / "home"))
-    result = _run(["gen", "-b", "safari", "-p", "windows"], env)
+    result = _run(["gen", "-b", "safari", "-p", "windows", "--no-sync"], env)
     assert result.returncode == 2
     assert "not available" in result.stderr
 

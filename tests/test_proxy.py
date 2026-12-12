@@ -85,6 +85,32 @@ def test_webrtc_guard_off_removes_launcher_udp_policy():
     assert policy in proxy_args(proxy)
     assert policy in proxy_args(proxy, {"webrtcPolicy": "filter"})
     assert policy not in proxy_args(proxy, {"webrtcPolicy": "off"})
+    assert not [flag for flag in proxy_args(proxy, {"webrtcPolicy": "off"})
+                if flag.startswith("--host-resolver-rules")]
+
+
+def test_dns_names_go_to_the_proxy_not_the_local_resolver():
+    flags = proxy_args({"scheme": "http", "host": "proxy.example", "port": 8080})
+    rule = next(flag for flag in flags if flag.startswith("--host-resolver-rules="))
+    assert rule.startswith("--host-resolver-rules=MAP * ~NOTFOUND")
+    # The proxy itself and the STUN name cannot be resolved *through* the proxy.
+    assert "EXCLUDE proxy.example" in rule
+    assert "EXCLUDE stun.l.google.com" in rule
+    assert "EXCLUDE localhost" in rule
+    assert "--dns-prefetch-disable" in flags
+
+
+def test_the_route_can_opt_back_to_system_dns():
+    flags = proxy_args({"scheme": "http", "host": "proxy.example", "port": 8080,
+                        "dns": "system"})
+    assert not [flag for flag in flags if flag.startswith("--host-resolver-rules")]
+    assert "--dns-prefetch-disable" not in flags
+
+
+def test_socks4_keeps_local_dns():
+    # SOCKS4 carries an IP, not a name, so the local resolver has to run.
+    flags = proxy_args({"scheme": "socks4", "host": "10.0.0.5", "port": 1080})
+    assert not [flag for flag in flags if flag.startswith("--host-resolver-rules")]
 
 
 def test_provider_url_and_modes_persist_through_the_cli(isolated):
@@ -93,7 +119,7 @@ def test_provider_url_and_modes_persist_through_the_cli(isolated):
     assert main(["roll", "-b", "chrome", "-p", "mac", "--seed", "2"]) == 0
     name = store.list_profiles()[0]["name"]
 
-    assert main(["proxy", name, "--url", "socks5://alice:s3cret@10.0.0.5:1080"]) == 0
+    assert main(["proxy", name, "--url", "socks5://alice:s3cret@10.0.0.5:1080", "--no-check"]) == 0
     proxy = store.get(name)["persona"]["proxy"]
     assert (proxy["host"], proxy["port"], proxy["username"]) == ("10.0.0.5", 1080, "alice")
     assert proxy["password"] == "s3cret"

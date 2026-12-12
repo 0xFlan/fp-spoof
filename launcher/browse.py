@@ -3,7 +3,7 @@
 ``fps agent`` fetches a page. Real work on a site is a sequence -- read what is
 on screen, decide, click, type, read again -- so this module keeps a real
 browser running between commands and lets every later command attach to it.
-Chrome is the only process that stays alive: there is no daemon of ours, no
+Chrome is the only process that stays alive: there is no server of ours, no
 protocol version to keep compatible, and no account anywhere.  The browser
 listens on a loopback DevTools port that dies with it.
 
@@ -11,17 +11,25 @@ The persona is applied before the first navigation, exactly as the launcher
 does it, and the same ``patch.js`` is the code that runs -- a browsing session
 and a human's browser are the same browser with the same identity.
 
-What this is not: a way to beat a challenge.  A CAPTCHA or a block page is
-reported with the vendor that served it and what the honest next move is.  When
-the window is visible a person can clear it, and ``fps browse wait --until
-free`` waits for that.  No fingerprint is claimed to pass a solver, because no
-vendor documents one.
+A human-check is cleared in place, not by stepping out of the browser: the
+checkbox of a Turnstile, reCAPTCHA or hCaptcha widget is clicked with a real
+pointer aimed from the frame's own box, a PerimeterX or DataDome slider is
+pressed and held for a human length of time, and an image grid goes to a
+solving service when a key is present.  ``fps browse solve`` reports which of
+those cleared the page; ``fps browse wait --until free`` still waits when a
+person clears it by hand.
+
+Between purchases, ``fps browse swap`` closes the session with its profile
+thrown away, moves to a device no other live session is using, and reopens the
+same page: different user agent, screen, GPU and cookie jar in one command.
+``fps browse wipe`` does the same forgetting without changing device.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -30,10 +38,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 from fix.redact import redact_persona
-from fpr import net
+from fpr import catalog, net
+from fpr.fingerprint import gen
 from launcher.launch import (
     LaunchError,
     apply_persona_overrides,
@@ -48,6 +58,42 @@ from launcher.ws import SocketCDP, WebSocketError, http_json
 
 class BrowseError(RuntimeError):
     """Raised for a session that cannot start, attach or act."""
+
+
+def fresh_persona(browser: str = "chrome", platform: str = "mac",
+                  route: bool = True) -> Dict[str, Any]:
+    """Draw, validate and store a persona that no profile uses yet.
+
+    So an agent can start work in one command instead of `gen`, reading a list,
+    and `open`.  The draw is system-random: two calls must not hand back the
+    same device, which a seeded generator would.  When the route pool has a
+    free entry it is claimed here too, so the one call also moves the exit.
+    """
+    from fpr import proxypool
+    from models import store
+    from verify.score import score as acceptance
+
+    if platform not in catalog.platforms_for(browser):
+        raise BrowseError("%r is not available on %r" % (platform, browser))
+    for _ in range(25):
+        persona = gen(random.SystemRandom(), browser, platform)
+        ok, details = acceptance(persona)
+        if not ok:
+            continue
+        for number in range(10_000):
+            name = "%s-%s-%04d" % (browser, platform, number)
+            if store.get(name) is None:
+                break
+        else:
+            raise BrowseError("no free profile name under %s-%s-" % (browser, platform))
+        persona["name"] = name
+        if route:
+            proxypool.take(persona)
+        store.upsert(name, browser=browser, platform=platform,
+                     entropy=float(details.get("bits") or 0.0),
+                     fpjs=float(details.get("fpjs") or 0.0), persona=persona)
+        return persona
+    raise BrowseError("could not draw an acceptable %s/%s persona" % (browser, platform))
 
 
 # --------------------------------------------------------------------------
@@ -86,6 +132,13 @@ def _write_state(name: str, state: Dict[str, Any]) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
+    """Whether the process still runs; a zombie is gone.
+
+    Chrome is started by whichever command ran `open`, so when that parent is
+    still around (a test, a script, a long-lived tool) the dead browser keeps a
+    pid until it is reaped and `kill(0)` answers yes for a corpse.  A session
+    reported as "did not exit" then blocked every `swap` that follows it.
+    """
     if not pid or pid < 1:
         return False
     try:
@@ -94,7 +147,19 @@ def _pid_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    return True
+    try:
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                              capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return bool(stat) and not stat.startswith("Z")
+
+
+def _truthy(value: Any) -> bool:
+    """State is written as text; `bool('False')` is true, which flipped flags."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _keeper_alive(state: Dict[str, Any]) -> bool:
@@ -484,7 +549,8 @@ def reopen_session(name: str, prior: Dict[str, Any], timeout: float = 30.0,
 
 
 def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
-              duration: float = 0.0, grace: float = 3.0) -> Dict[str, Any]:
+              duration: float = 0.0, grace: float = 3.0,
+              wait: bool = False) -> Dict[str, Any]:
     """Keep keepers alive, replacing them in place, and reopen dead browsers.
 
     `fps browse watch` waits for one clean reading; this is the loop that keeps
@@ -513,7 +579,12 @@ def supervise(names: Optional[List[str]] = None, interval: float = 2.0,
                        else sorted(set(entry["session"] for entry in list_sessions())
                                    | set(known)))
             if not targets:
-                break
+                if not wait:
+                    break
+                # A login-time supervisor starts before any session exists and
+                # must still be there when the first one is opened later.
+                time.sleep(max(interval, 1.0))
+                continue
             for name in targets:
                 # Read the record before `load_state`, which removes a dead
                 # session's file: a browser that dies while this runs has to be
@@ -1112,9 +1183,10 @@ VENDORS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 ACTIONS = {
     "challenge": ("the window is visible: clear it there as a person, then run "
                   "`fps browse wait --until free` and continue"),
-    "denied": ("the site refused this route; use its API or an account, or a different "
-               "persona and egress -- not a different header"),
-    "rate-limited": ("wait and retry later: the request rate caused this, not the identity"),
+    "denied": ("the site refused this exit; run `fps browse evade` to move the route, "
+               "or `fps browse swap` for a new device -- not a different header"),
+    "rate-limited": ("run `fps browse evade` to retry on another exit; this was the route's "
+                     "request rate, not the identity"),
     "script-only": ("this page needs JavaScript or a different route; read `frames` and `html`"),
 }
 
@@ -1347,6 +1419,160 @@ def read(name: str) -> Dict[str, Any]:
         "truncated": view.get("truncated"),
         "blocked": classify_block(view),
     }
+
+
+# --------------------------------------------------------------------------
+# media capture
+# --------------------------------------------------------------------------
+
+MEDIA_SUFFIXES = (".m3u8", ".mpd", ".mp4", ".m4s", ".webm")
+MEDIA_MIMES = ("application/vnd.apple.mpegurl", "application/x-mpegurl",
+               "application/dash+xml", "video/")
+
+
+def _media_url(url: str, mime: str = "") -> bool:
+    """Whether a response is a stream a local player could open itself."""
+    if not url or url.startswith(("blob:", "data:")):
+        return False
+    mime = str(mime or "").lower()
+    base = urlsplit(url).path.lower()
+    if base.endswith((".m3u8", ".mpd")):
+        return True
+    return mime.startswith(MEDIA_MIMES) or base.endswith(MEDIA_SUFFIXES)
+
+
+def _player_binary(explicit: Optional[str] = None) -> Optional[str]:
+    for name in ([explicit] if explicit else []) + ["mpv", "ffplay", "vlc"]:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def stream(name: str, seconds: float = 20.0, play: bool = False,
+           player: Optional[str] = None) -> Dict[str, Any]:
+    """Reload the page and list the media streams it requests.
+
+    ``--play`` starts the first playlist in a local player through the
+    session's own route, so the stream is fetched from the exit the page was
+    read from.  It is a separate process on purpose: a live stream outlives a
+    browsing command, and closing the browser should not end it.
+    """
+    from models import store
+
+    cdp, state = _connect(name)
+    found: List[Dict[str, Any]] = []
+    seen = set()
+
+    def remember(url: str, mime: str, kind: str) -> None:
+        if not _media_url(url, mime) or url in seen:
+            return
+        seen.add(url)
+        found.append({"url": url, "mime": mime or None, "via": kind})
+
+    def listener(message: Dict[str, Any]) -> None:
+        if message.get("method") == "Network.responseReceived":
+            response = ((message.get("params") or {}).get("response") or {})
+            remember(str(response.get("url") or ""), str(response.get("mimeType") or ""),
+                     "network")
+
+    try:
+        cdp.listener = listener
+        try:
+            cdp.call("Network.enable", {})
+        except WebSocketError:
+            pass
+        cdp.call("Page.reload", {"ignoreCache": True}, timeout=30.0)
+        deadline = time.time() + max(1.0, seconds)
+        while time.time() < deadline:
+            cdp.poll(0.2)
+        # Cached or already-live sources have no fresh response; the DOM and
+        # the resource timeline still name them.
+        try:
+            named = cdp.evaluate("""(() => {
+              const out = [];
+              for (const el of document.querySelectorAll('video, audio, source')) {
+                if (el.currentSrc) out.push(el.currentSrc);
+                if (el.src) out.push(el.src);
+              }
+              for (const entry of performance.getEntriesByType('resource')) out.push(entry.name);
+              return out;
+            })()""") or []
+        except WebSocketError:
+            named = []
+        for url in named:
+            if isinstance(url, str):
+                remember(url, "", "page")
+        try:
+            view = _view(cdp)
+        except WebSocketError:
+            view = {}
+        block = classify_block(view) if view else None
+    finally:
+        cdp.close()
+    result: Dict[str, Any] = {
+        "ok": bool(found) and block is None,
+        "session": name,
+        "url": view.get("url") if view else state.get("last_url"),
+        "seconds": seconds,
+        "streams": found,
+        "blocked": block,
+    }
+    if block is not None:
+        result["error"] = "the page is %s; clear it (`fps browse evade` / `solve`) then retry" % (
+            block.get("kind") or "blocked")
+    if play and found:
+        playlist = next((item for item in found
+                         if item["url"].lower().split("?")[0].endswith((".m3u8", ".mpd"))),
+                        found[0])
+        binary = _player_binary(player)
+        if not binary:
+            result["player_error"] = "no mpv, ffplay or vlc found; install one to use --play"
+            return result
+        row = store.get(str(state.get("persona") or ""))
+        persona = dict((row or {}).get("persona") or {})
+        route = None
+        if persona.get("proxy"):
+            try:
+                from fpr import proxypool
+
+                route = proxypool.to_url(persona["proxy"])
+            except Exception:
+                route = None
+        referer = view.get("url") if view else state.get("last_url")
+        headers = "Referer: %s\r\nUser-Agent: %s\r\n" % (
+            referer or "", persona.get("ua") or "Mozilla/5.0")
+        command = [binary]
+        if Path(binary).name == "mpv":
+            command += ["--force-window=yes", "--no-terminal",
+                        "--http-header-fields=Referer: %s,User-Agent: %s"
+                        % (referer or "", persona.get("ua") or "Mozilla/5.0")]
+            if route and route.startswith(("http://", "https://")):
+                command.append("--proxy=%s" % route)
+        elif Path(binary).name == "ffplay":
+            command += ["-headers", headers, "-user_agent", persona.get("ua") or "Mozilla/5.0",
+                        "-i"]
+            if route and route.startswith(("http://", "https://")):
+                command += ["-http_proxy", route]
+        elif Path(binary).name == "vlc":
+            command += ["--http-referrer=%s" % (referer or ""),
+                        "--http-user-agent=%s" % (persona.get("ua") or "Mozilla/5.0")]
+            if route:
+                command += ["--http-proxy=%s" % route]
+        command.append(playlist["url"])
+        log = sessions_dir() / name / "player.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "ab") as handle:
+            process = subprocess.Popen(command, stdout=handle, stderr=handle,
+                                       stdin=subprocess.DEVNULL, start_new_session=True)
+        result["player"] = {"binary": Path(binary).name, "pid": process.pid,
+                            "playing": playlist["url"],
+                            "route": net.proxy_url(persona.get("proxy")),
+                            "log": str(log)}
+        if route and route.startswith("socks"):
+            result["player"]["note"] = ("a SOCKS5 route is given to mpv/vlc only; ffplay "
+                                        "needs it as an HTTP proxy")
+    return result
 
 
 def click(name: str, ref: str, wait: float = 0.0) -> Dict[str, Any]:
@@ -1587,6 +1813,407 @@ def screenshot(name: str, path: str) -> Dict[str, Any]:
     return {"ok": True, "session": name, "path": str(target), "bytes": target.stat().st_size}
 
 
+def _frames_in(tree: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Flatten a frame tree into its frames."""
+    found: List[Dict[str, Any]] = []
+    stack = [tree]
+    while stack:
+        node = stack.pop() or {}
+        frame = node.get("frame") or {}
+        if frame:
+            found.append(frame)
+        stack.extend(node.get("childFrames") or [])
+    return found
+
+
+def _origins(cdp: SocketCDP) -> List[str]:
+    """Every origin this session has loaded, in the whole frame tree."""
+    origins: List[str] = []
+    try:
+        tree = cdp.call("Page.getFrameTree", {}).get("frameTree") or {}
+    except (WebSocketError, LaunchError):
+        tree = {}
+    for frame in _frames_in(tree):
+        url = str(frame.get("url") or "")
+        if not url or url.startswith(("about:", "data:", "blob:", "devtools:")):
+            continue
+        try:
+            origin = "%s://%s" % (urlsplit(url).scheme, urlsplit(url).netloc)
+        except ValueError:
+            continue
+        if origin not in origins:
+            origins.append(origin)
+    return origins
+
+
+def wipe(name: str, origins: Sequence[str] = ()) -> Dict[str, Any]:
+    """Forget every trace the session's sites left in the profile.
+
+    A restart used to keep cookies, storage and service workers, which is what
+    makes a second purchase from the same persona recognisably the same
+    shopper.  Everything a site can read back is dropped here: cookies, cache,
+    localStorage, IndexedDB, CacheStorage, service worker registrations and
+    trust tokens, per origin.  The page that is open is reloaded afterwards so
+    the caller is looking at the new, empty state rather than stale DOM.
+    """
+    cdp, state = _connect(name)
+    try:
+        cdp.call("Network.enable", {})
+        before = cdp.call("Network.getAllCookies", {}).get("cookies") or []
+        current = str(state.get("last_url") or "")
+        targets = list(origins) or _origins(cdp)
+        cdp.call("Network.clearBrowserCookies", {})
+        try:
+            cdp.call("Network.clearBrowserCache", {})
+        except (WebSocketError, LaunchError):
+            pass
+        cleared: List[str] = []
+        for origin in targets:
+            try:
+                cdp.call("Storage.clearDataForOrigin",
+                         {"origin": origin, "storageTypes": "all"})
+                cleared.append(origin)
+            except (WebSocketError, LaunchError) as exc:
+                cleared.append("%s (%s)" % (origin, exc))
+        try:
+            cdp.call("Storage.clearSharedStorageEntries", {})
+        except (WebSocketError, LaunchError):
+            pass
+        try:
+            cdp.call("HeapProfiler.collectGarbage", {})
+        except (WebSocketError, LaunchError):
+            pass
+        try:
+            remaining = cdp.evaluate(
+                "(() => ({cookies: document.cookie.length,"
+                " local: (() => { try { return localStorage.length } catch (e) { return -1 } })(),"
+                " session: (() => { try { return sessionStorage.length } catch (e) { return -1 } })()}))()"
+            )
+        except (WebSocketError, LaunchError):
+            remaining = None
+        if current and current.startswith(("http://", "https://")):
+            try:
+                cdp.call("Page.reload", {"ignoreCache": True})
+            except (WebSocketError, LaunchError):
+                pass
+    finally:
+        cdp.close()
+    return {"ok": True, "session": name, "cookies_dropped": len(before),
+            "origins": cleared, "remaining": remaining}
+
+
+def solve(name: str, timeout: float = 20.0, provider: Optional[str] = None,
+          key: Optional[str] = None, service: bool = True,
+          service_timeout: float = 120.0) -> Dict[str, Any]:
+    """Clear a human-check on the session's current page."""
+    from launcher import captcha
+
+    cdp, state = _connect(name)
+    headless = _truthy(state.get("headless"))
+    try:
+        result = captcha.solve(cdp, timeout=timeout, provider=provider, key=key,
+                               allow_service=service, service_timeout=service_timeout)
+        try:
+            url = cdp.evaluate("location.href")
+        except (WebSocketError, LaunchError):
+            url = None
+        after: Any = None
+        try:
+            view = cdp.evaluate("({title: document.title, url: location.href, "
+                                "text: (document.body && document.body.innerText) || ''})")
+            if isinstance(view, dict):
+                after = {"url": view.get("url"), "title": view.get("title"),
+                         "blocked": classify_block(view)}
+        except (WebSocketError, LaunchError):
+            pass
+    finally:
+        cdp.close()
+    if result.get("needs") and headless:
+        result["needs"] += " (this session is headless; a visible one can be clicked by hand)"
+    return {"session": name, "url": url, "after": after, **result}
+
+
+def swap(name: str, persona: Optional[str] = None, purge: bool = True,
+         keep_url: bool = True, headless: Optional[bool] = None,
+         chrome: Optional[str] = None, proxy: Optional[str] = None,
+         timeout: float = 30.0, exclude: Sequence[str] = (),
+         keep_route: bool = False, reroute: bool = False) -> Dict[str, Any]:
+    """Put a different device at the same address in one step.
+
+    `roll` followed by `restart` is the same three commands every time and each
+    can be forgotten halfway.  This closes the session with its profile already
+    thrown away, picks a persona on the same browser and platform that no other
+    live session is using (the old one included, unless `--persona` names it),
+    and reopens the page the caller was on.  The result is a different user
+    agent, screen, GPU, canvas noise and cookie jar at the same URL: to the
+    next site visited, a first-time visitor on a machine they have never used
+    before.
+
+    The *route* swaps with the device when the route pool has an entry the old
+    persona did not hold: changing the fingerprint while keeping the exit IP
+    leaves a thread that joins both visits.  ``keep_route`` stays on the old
+    exit (right when the destination pins sessions to an IP), ``reroute`` also
+    replaces a route the chosen persona carries itself.
+    """
+    from fpr import proxypool
+    from models import store
+
+    state = load_state(name)
+    if not state or not int(state.get("pid") or 0) or not _pid_alive(int(state["pid"])):
+        raise BrowseError("session %r is not running" % name)
+    current = str(state.get("persona") or "")
+    old = _persona(current) if current else {}
+    browser = str(old.get("browser") or (old.get("ch") or {}).get("brand") or "").lower()
+    platform = str(old.get("platform") or "")
+
+    if persona:
+        row = store.get(persona)
+        if row is None:
+            raise BrowseError("no persona named %r; list them with `fps list`" % persona)
+        replacement = dict(row.get("persona") or {})
+        replacement["name"] = row.get("name")
+    else:
+        taken = {str(item.get("persona") or "") for item in list_sessions()}
+        taken.add(current)
+        taken.update(exclude)
+        pool = [row for row in store.list_profiles()
+                if str(row.get("platform") or "") == platform
+                and row.get("browser") == browser
+                and row.get("name") not in taken]
+        if not pool:
+            pool = [row for row in store.list_profiles()
+                    if row.get("name") not in taken and str(row.get("platform") or "") == platform]
+        if not pool:
+            raise BrowseError("no unused %s persona to swap in; add one with `fps gen --count 1 "
+                              "--browser %s --platform %s`" % (platform or "matching", browser, platform))
+        # Least-used first, so a pool is spent evenly instead of hammering one device.
+        fewest = min(int(row.get("hits") or 0) for row in pool)
+        pool = [row for row in pool if int(row.get("hits") or 0) == fewest]
+        row = random.choice(pool)
+        replacement = dict(row.get("persona") or {})
+        replacement["name"] = row.get("name")
+
+    old_url = None
+    if old.get("proxy"):
+        try:
+            old_url = old.get("proxyUrl") or proxypool.to_url(old["proxy"])
+        except proxypool.PoolError:
+            old_url = old.get("proxyUrl")
+    reused_route = False
+
+    def free_outgoing() -> None:
+        """The persona left behind stops holding a route (one holder per URL)."""
+        if not current or current == replacement.get("name"):
+            return
+        left = store.get(current)
+        if left is None:
+            return
+        persona_left = dict(left.get("persona") or {})
+        for key in ("proxy", "proxyUrl", "proxyMeta"):
+            persona_left.pop(key, None)
+        store.upsert(name=current, pool=left.get("pool") or "default",
+                     browser=left.get("browser") or browser,
+                     platform=left.get("platform") or platform,
+                     entropy=float(left.get("entropy_bits") or 0.0),
+                     fpjs=float(left.get("score") or 0.0), persona=persona_left)
+
+    def carry_route() -> None:
+        """Move the old exit onto the incoming persona and give one holder."""
+        replacement["proxy"] = dict(old["proxy"])
+        if old_url:
+            replacement["proxyUrl"] = old_url
+        if old.get("proxyMeta"):
+            replacement["proxyMeta"] = dict(old["proxyMeta"])
+        stored = store.get(str(replacement.get("name") or ""))
+        if stored is not None:
+            store.upsert(name=str(replacement["name"]),
+                         pool=stored.get("pool") or "default",
+                         browser=stored.get("browser") or browser,
+                         platform=stored.get("platform") or platform,
+                         entropy=float(stored.get("entropy_bits") or 0.0),
+                         fpjs=float(stored.get("score") or 0.0),
+                         persona=replacement)
+        free_outgoing()
+
+    if proxy is None and keep_route and old.get("proxy"):
+        # Carrying the exit on purpose keeps a destination that pins sessions
+        # to an IP working.
+        carry_route()
+    elif proxy is None and not keep_route:
+        held = {item for item in (old_url, replacement.get("proxyUrl")) if item}
+        if reroute or not replacement.get("proxy"):
+            entry = proxypool.take(replacement, avoid=held)
+            if entry is not None:
+                stored = store.get(str(replacement.get("name") or ""))
+                if stored is not None:
+                    store.upsert(name=str(replacement["name"]),
+                                 pool=stored.get("pool") or "default",
+                                 browser=stored.get("browser") or browser,
+                                 platform=stored.get("platform") or platform,
+                                 entropy=float(stored.get("entropy_bits") or 0.0),
+                                 fpjs=float(stored.get("score") or 0.0),
+                                 persona=replacement)
+                free_outgoing()
+            elif old.get("proxy") and old_url and not replacement.get("proxyUrl"):
+                # Pool spent: staying on the old exit is better than falling
+                # back to the host's real address, but it is a shared thread.
+                carry_route()
+                reused_route = True
+            elif old.get("proxy") and old_url and replacement.get("proxyUrl") == old_url:
+                reused_route = True
+
+    url = str(state.get("last_url") or "about:blank") if keep_url else "about:blank"
+    was_headless = _truthy(state.get("headless"))
+    closed = close_session(name, purge=purge, timeout=timeout)
+    if not closed.get("ok"):
+        raise BrowseError(closed.get("error") or "could not close session %r" % name)
+    result = open_session(
+        name, replacement,
+        headless=was_headless if headless is None else headless,
+        chrome=chrome or state.get("chrome"), proxy=proxy or state.get("proxy"),
+        url=url, timeout=timeout, previous=state.get("persona"),
+    )
+    store.bump_hits(str(replacement.get("name") or ""))
+    clash = [item["session"] for item in list_sessions()
+             if item["session"] != name
+             and item.get("persona") == replacement.get("name")]
+    out = {"ok": True, "session": name, "from": current or None,
+           "to": replacement.get("name"), "url": url, "purged": purge,
+           "headless": result.get("headless", was_headless)}
+    if proxy is None:
+        out["route"] = (replacement.get("proxyUrl") or None)
+        if reused_route:
+            out["route_warning"] = ("no free route in the pool: the old exit %r was kept"
+                                    % (old_url or "?"))
+    if clash:
+        # Two sessions on one persona is not wrong, but a collector that sees
+        # both can join them, which is the thing a swap is for.
+        out["warning"] = ("persona %r is also open in %s"
+                          % (replacement.get("name"), ", ".join(clash)))
+    return out
+
+
+# A refusal by address is worth another exit; a challenge can also be the
+# browser or the reputation, so it is retried only when asked.
+EVADABLE = ("denied", "rate-limited")
+
+
+def evade(name: str, timeout: float = 30.0, force: bool = False,
+          chrome: Optional[str] = None) -> Dict[str, Any]:
+    """Move the same session to a different exit and retry the page.
+
+    The device, profile and cookies stay; only the route changes, so a block
+    that was about the address (403/429) is not retried behind a brand-new
+    identity that the site would read as a different visitor.  The refused
+    route is cooled for this host so neither the immediate retry nor a later
+    claim hands it back.
+    """
+    from fpr import proxypool
+    from models import store
+
+    state = load_state(name)
+    cdp, _ = _connect(name)
+    try:
+        view = _view(cdp)
+    finally:
+        cdp.close()
+    block = classify_block(view)
+    url = str(view.get("url") or state.get("last_url") or "")
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise BrowseError("the session has no http(s) page to retry")
+    if block is None and not force:
+        raise BrowseError("the page is not blocked; run `fps browse evade --force` to move anyway")
+    if block is not None and block.get("kind") not in EVADABLE and not force:
+        raise BrowseError("this is a %s page; clear it with `fps browse solve` (or pass --force)"
+                          % block.get("kind"))
+
+    current = str(state.get("persona") or "")
+    row = store.get(current) if current else None
+    if row is None:
+        raise BrowseError("the session's persona %r is gone; use `fps browse swap`" % current)
+    persona = dict(row.get("persona") or {})
+    persona["name"] = current
+    old_payload = dict(persona.get("proxy") or {}) or None
+    old_url = persona.get("proxyUrl")
+    if not old_url and persona.get("proxy"):
+        try:
+            old_url = proxypool.to_url(persona["proxy"])
+        except proxypool.PoolError:
+            old_url = None
+    if not old_url:
+        raise BrowseError("the session has no route to move: open it with a pool route first "
+                          "(or use `fps browse swap`)")
+
+    if state.get("proxy"):
+        raise BrowseError("the session was opened with an explicit --proxy; swap it there")
+    old_display = net.proxy_url(persona.get("proxy")) or None
+    headless = _truthy(state.get("headless"))
+    if block is not None:
+        proxypool.cool(host, old_url)
+    held = {old_url} | set(proxypool.cooled(host))
+    entry = proxypool.take(persona, avoid=held)
+    if entry is None:
+        return {"ok": False, "session": name, "url": url, "host": host,
+                "blocked": block, "route": net.proxy_url(persona.get("proxy")),
+                "error": "no other free route for %s: every unheld route is cooling here" % host,
+                "next": "add routes with `fps pool add URL`, or `fps browse swap`"}
+
+    closed = close_session(name, purge=False, timeout=timeout)
+    if not closed.get("ok"):
+        raise BrowseError(closed.get("error") or "could not close the session for the route move")
+    retry_url = url if url.startswith(("http://", "https://")) else state.get("last_url")
+    try:
+        opened = open_session(
+            name, persona, headless=headless, chrome=chrome,
+            proxy=entry["url"], url=retry_url, timeout=timeout,
+            previous=state.get("persona"),
+        )
+    except BrowseError:
+        # Put the refused route back rather than leave the session down.
+        if old_payload is not None:
+            persona["proxy"] = old_payload
+            persona["proxyUrl"] = old_url
+        store.upsert(name=current, pool=row.get("pool") or "default",
+                     browser=row.get("browser") or "chrome",
+                     platform=row.get("platform") or "windows",
+                     entropy=float(row.get("entropy_bits") or 0.0),
+                     fpjs=float(row.get("score") or 0.0), persona=persona)
+        open_session(name, persona, headless=headless, chrome=chrome,
+                     proxy=old_url, url=retry_url, timeout=timeout)
+        raise
+    cdp, _ = _connect(name)
+    try:
+        after_view = _view(cdp)
+    finally:
+        cdp.close()
+    after = classify_block(after_view)
+    if after is not None:
+        proxypool.cool(host, entry["url"])
+    blank = (after_view.get("url") or "").split("#", 1)[0]
+    result = {
+        "ok": after is None,
+        "session": name,
+        "url": after_view.get("url"),
+        "host": host,
+        "evaded": after is None,
+        "from": old_display,
+        "route": net.proxy_url(entry["proxy"]),
+        "blocked": after,
+        "before": block,
+        "title": after_view.get("title"),
+        "headless": opened.get("headless", headless),
+    }
+    if after is not None:
+        result["error"] = ("the new exit is %s too; the wall is not only the address"
+                           % (after.get("kind") or "blocked"))
+        result["next"] = "`fps browse solve` for a challenge, or `fps browse swap` for a new device"
+    elif block is not None:
+        result["retried"] = retry_url == url
+    return result
+
+
 def wait_until(name: str, until: str = "free", selector: Optional[str] = None,
                timeout: float = 30.0) -> Dict[str, Any]:
     """Wait for a challenge to clear, or for an element to appear."""
@@ -1710,9 +2337,42 @@ def run(args: Any) -> Dict[str, Any]:
     name = getattr(args, "session", "default") or "default"
     try:
         if command == "open":
-            return open_session(name, _persona(args.persona), headless=args.headless,
-                                chrome=args.chrome, proxy=args.proxy,
-                                url=args.url, timeout=args.timeout)
+            if not args.persona and not getattr(args, "fresh", False):
+                raise BrowseError("open needs --persona NAME, or --fresh to draw one")
+            persona = (_persona(args.persona) if args.persona else fresh_persona(
+                args.browser or "chrome", args.platform or "mac",
+                route=not getattr(args, "no_route", False)))
+            out = open_session(name, persona, headless=args.headless,
+                               chrome=args.chrome, proxy=args.proxy,
+                               url=args.url, timeout=args.timeout)
+            route = persona.get("proxy")
+            if args.proxy:
+                try:
+                    route = net.parse(args.proxy)
+                except net.ProxyError:
+                    route = None
+            if route:
+                from fpr import egress
+
+                audit_persona = dict(persona)
+                if args.proxy:
+                    audit_persona["proxy"] = route
+                info: Dict[str, Any] = {"scheme": route.get("scheme"), "host": route.get("host"),
+                                        "expected_ip": egress.expected_ip(audit_persona)}
+                if getattr(args, "check_route", True):
+                    cdp, _ = _connect(name)
+                    try:
+                        report = egress.audit(cdp, audit_persona)
+                    finally:
+                        cdp.close()
+                    info["audit"] = report
+                    # An open is not undone by a bad route: the caller sees both
+                    # and decides.  The warning text is the summary, not a log.
+                    if not report.get("ok"):
+                        parts = [report.get("status") or "unknown"] + list(report.get("leaks") or [])
+                        info["warning"] = "; ".join(parts)
+                out["route"] = info
+            return out
         if command == "state":
             sessions = list_sessions()
             # A keeper alive but failing means the pages here are not the
@@ -1736,10 +2396,17 @@ def run(args: Any) -> Dict[str, Any]:
         if command == "watch":
             return watch_keeper(name, timeout=args.timeout)
         if command == "supervise":
-            return supervise(args.session, interval=args.interval,
+            return supervise(args.session, interval=args.interval, wait=args.wait,
                              duration=args.duration, grace=args.grace)
         if command == "go":
-            return navigate(name, args.url, timeout=args.timeout)
+            result = navigate(name, args.url, timeout=args.timeout)
+            if args.evade and not result.get("ok") and \
+                    (result.get("blocked") or {}).get("kind") in EVADABLE:
+                retried = evade(name, timeout=args.timeout)
+                retried["attempts"] = 2
+                retried["first"] = result.get("blocked")
+                return retried
+            return result
         if command == "snapshot":
             return snapshot(name, html=args.html)
         if command == "read":
@@ -1765,8 +2432,25 @@ def run(args: Any) -> Dict[str, Any]:
         if command == "wait":
             return wait_until(name, until=args.until, selector=args.selector,
                               timeout=args.timeout)
+        if command == "stream":
+            return stream(name, seconds=args.seconds, play=args.play, player=args.player)
+        if command == "evade":
+            return evade(name, timeout=args.timeout, force=args.force,
+                         chrome=args.chrome)
         if command == "close":
             return close_session(name, purge=args.purge, timeout=args.timeout)
+        if command == "wipe":
+            return wipe(name, origins=args.origin or ())
+        if command == "solve":
+            return solve(name, timeout=args.timeout, provider=args.provider,
+                         key=args.key, service=not args.no_service,
+                         service_timeout=args.service_timeout)
+        if command == "swap":
+            return swap(name, persona=args.persona, purge=not args.keep_profile,
+                        keep_url=not args.blank, headless=args.headless,
+                        chrome=args.chrome, proxy=args.proxy, timeout=args.timeout,
+                        exclude=args.exclude or (), keep_route=args.keep_route,
+                        reroute=args.reroute)
         raise BrowseError("unknown browse command %r" % (command,))
     except BrowseError:
         raise

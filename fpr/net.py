@@ -62,6 +62,7 @@ def parse(value: Any) -> Optional[Dict[str, Any]]:
         username = value.get("username")
         password = value.get("password")
         bypass = [str(item).strip() for item in (value.get("bypass") or []) if str(item).strip()]
+        dns = str(value.get("dns") or "").lower()
     else:
         text = str(value).strip()
         if "://" in text:
@@ -75,6 +76,7 @@ def parse(value: Any) -> Optional[Dict[str, Any]]:
             username = unquote(parts.username) if parts.username else None
             password = unquote(parts.password) if parts.password else None
             bypass = []
+            dns = ""
         else:
             match = _BRACKETED.match(text) or _PLAIN.match(text)
             if not match:
@@ -82,6 +84,7 @@ def parse(value: Any) -> Optional[Dict[str, Any]]:
             scheme, host, port = "http", match.group("host"), int(match.group("port"))
             username = password = None
             bypass = []
+            dns = ""
 
     scheme = _SCHEME_ALIASES.get(scheme, scheme)
     if scheme not in SCHEMES:
@@ -107,6 +110,8 @@ def parse(value: Any) -> Optional[Dict[str, Any]]:
     if username is not None:
         payload["username"] = str(username)
         payload["password"] = "" if password is None else str(password)
+    if dns in ("remote", "system"):
+        payload["dns"] = dns
     return payload
 
 

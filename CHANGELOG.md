@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.1 — move the exit, not the identity
+
+- `fps browse evade` retries a page on another exit when the site refused the
+  address. The browser, profile and cookies stay; only the route changes, because
+  a `403`/`429` is about where the request came from, and a new persona would make
+  the site read a different visitor. The refused route is cooled for that host for
+  30 minutes (`blocks.json`, hashed URLs, mode 0600) so the immediate retry and a
+  later claim both avoid it; the route that worked is tried first because the move
+  updates the persona's route. A challenge needs `--force` (or `solve` first) since
+  it can be the browser, not only the address. `fps browse go URL --evade` does the
+  move inside one navigation, and `fps agent --render --evade` does it for the
+  one-shot agent with at most two routes. Measured against two local exits where
+  the origin 403'd one and allowed the other: `snapshot` reported `denied`, `evade`
+  cooled the refused route and returned the page on the next one, and the agent
+  reported `attempts: 2` with both routes.
+
+- `fps browse stream` reloads the page, watches `Network.responseReceived` and the
+  resource timeline for `m3u8`/`mpd`/`mp4`/`m4s`/`webm`, and lists them with the
+  mime and where they were found. `--play` starts the first playlist in mpv,
+  ffplay or vlc through the session's own route and UA with the page as referer,
+  detached and logged under the session, because a live stream outlives a command
+  and closing the browser should not end it. Verified with a local HLS page through
+  a local exit: the master playlist was found and ffplay was started with the route
+  and referer.
+
+- `fps pool clear-blocks` clears the per-host cooldowns. Cooling lives in
+  `~/.fp-spoof/blocks.json` and expires on read, so a route that a site refused
+  twenty minutes ago is not handed back at once.
+
 ## 0.4.0 — Phase 0 release hardening
 
 - `fps browse open` says when the session's profile was left by a browser that did

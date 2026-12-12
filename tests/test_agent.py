@@ -23,6 +23,7 @@ from fpr.agent import (
     browser_headers,
     looks_blocked,
 )
+from fpr import net, proxypool
 from fpr.fingerprint import gen
 from launcher.launch import chrome_path
 from models import store
@@ -439,3 +440,47 @@ def test_render_goes_through_the_persona_proxy(tmp_path, proxy_site, monkeypatch
     assert documents, "the rendered navigation never reached the proxy: %r" % (recorder.seen,)
     assert documents[0]["line"].startswith("GET http://")
     assert documents[0]["ua"] == persona["ua"]
+
+
+def test_render_evade_moves_a_403_to_the_next_free_route(tmp_path, monkeypatch):
+    import argparse
+
+    from api import cli
+
+    old, new = "http://10.7.0.1:8001", "http://10.7.0.2:8002"
+    persona = gen(random.Random(51), "chrome", "windows")
+    persona.update({"name": "mover", "proxy": net.parse(old), "proxyUrl": old})
+    monkeypatch.setenv("FPSPOOF_HOME", str(tmp_path / "home"))
+    store.close()
+    store.upsert("mover", browser="chrome", platform="windows", persona=persona)
+
+    proxy = net.parse(old)
+    blocked = {"html": "<title>Forbidden</title><p>Access denied</p>", "status": 403,
+               "title": "Forbidden", "url": "https://shop.example/"}
+    clear = {"html": "<title>Shop</title><p>goods</p>", "status": 200,
+             "title": "Shop", "url": "https://shop.example/"}
+    seen = []
+
+    def render(persona, url, **kw):
+        seen.append(str(kw.get("proxy")))
+        return blocked if len(seen) == 1 else clear
+
+    monkeypatch.setattr("launcher.launch.render", render)
+    cooled = []
+    monkeypatch.setattr(proxypool, "cool", lambda host, url: cooled.append((host, url)))
+    monkeypatch.setattr(proxypool, "cooled", lambda host: [])
+    monkeypatch.setattr(proxypool, "take", lambda person, avoid=(): {
+        "url": new, "proxy": net.parse(new), "display": new, "meta": {}})
+
+    args = argparse.Namespace(urls=["https://shop.example/"], headful=False, chrome=None,
+                              wait=0.0, timeout=5.0, evade=True, json=True)
+    report = []
+    fetcher = argparse.Namespace(respect_robots=False)
+    status = cli._agent_render(args, fetcher, persona, proxy, None, report)
+
+    assert status == 0
+    assert report[0]["attempts"] == 2
+    assert report[0]["routes"] == [old + " -> " + new]
+    assert cooled == [("shop.example", old)]
+    assert seen[0] != seen[1]
+    store.close()

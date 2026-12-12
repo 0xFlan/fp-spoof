@@ -438,6 +438,19 @@ def proxy_args(
     guard = not persona or str(persona.get("webrtcPolicy") or "filter").lower() != "off"
     if guard:
         flags.append(WEBRTC_UDP_FLAG)
+        # Everything is proxied, so every name can be resolved by the proxy.
+        # Without this Chrome still resolves locally for its own prefetch and
+        # connection paths, which is a DNS leak even when the TCP path is
+        # proxied; ``dns: system`` opts back out for a route that needs it.
+        if payload.get("dns") != "system" and payload.get("scheme") != "socks4":
+            # The proxy's own name (and the STUN name ICE needs for srflx)
+            # cannot be resolved *through* the proxy; everything else can.
+            bypass = [item for item in (payload.get("bypass") or []) if item]
+            bypass.append(str(payload["host"]))
+            bypass.append("stun.l.google.com")
+            exclude = "".join(", EXCLUDE %s" % item for item in dict.fromkeys(bypass))
+            flags.append("--host-resolver-rules=MAP * ~NOTFOUND%s" % exclude)
+            flags.append("--dns-prefetch-disable")
     return flags
 
 

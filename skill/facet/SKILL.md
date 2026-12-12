@@ -57,6 +57,13 @@ not attributable to the patch.
 | `fps browse open --persona NAME --url URL` | Chrome | a persona browser that stays up for a sequence of steps |
 | `fps browse snapshot` | a session | the text, interactive refs and any vendor block |
 | `fps browse click e4` / `type e2 "text"` | a session | one trusted input action, then the current url |
+| `fps browse evade` | a session | the old and new route, the block before and after; used for 403/429 |
+| `fps browse stream` | a session | the media URLs the page requested; `--play` opens the first via the route |
+| `fps browse solve` | a session | the widget that was clicked and whether the token landed |
+| `fps browse swap` / `wipe` | a session | a new device *and exit IP* at the same url / an emptied jar |
+| `fps pool add URL...` / `assign --all` | proxy URLs | the route pool the personas claim exits from |
+| `fps egress NAME --browser SESSION` | a session | the page-visible IP and any leaking ICE candidate |
+| `fps autostart status` | nothing | whether the login supervisor is installed and running |
 
 `fps verify` and the audit are the only slow steps (browser starts). `validate`
 and `brief` are instant, so use them while editing.
@@ -69,6 +76,8 @@ persona applied before the first navigation.
 
 ```bash
 fps browse open --persona NAME --url URL   # headful: headless is itself a signal
+fps browse open --fresh --browser chrome --platform mac --url URL
+                                           # no persona in hand: draw and store one
 fps browse watch                           # wait until the keeper holds the persona
 fps browse endings                         # what this session's last browsers did, and what it cost
 fps browse snapshot                        # text, refs (e4), and any block
@@ -78,20 +87,48 @@ fps browse type e2 "text" --submit
 fps browse select e5 "Germany"             # choose an <option> by value or label
 fps browse back                            # one page back in the tab's history
 fps browse shot page.png
+fps browse evade                            # 403/429: same device and jar, another exit
+fps browse stream --play                    # list media; play the first through the route
+fps browse solve                            # click the widget's own checkbox / hold its slider
+fps browse wipe                             # same persona, empty jar, same page
+fps browse swap                             # different device, fresh profile, same page
 fps browse close
 ```
 
-A block is reported, never argued with. If the page names a vendor, clear the
-challenge in the visible window and run `fps browse wait --until free`; if it
-names a refusal or a rate limit, the answer is the site's API or an account, not
-a new user agent. Do not retry a wall with a different persona -- that is the
-failure mode this project exists to avoid.
+A block is reported, never argued with. A challenge widget is cleared with
+`fps browse solve`: it clicks the checkbox itself and only reports `cleared`
+when the site's token is in the DOM; an image grid needs `FPS_CAPTCHA_KEY` (a
+solving service) or a person at the visible window plus `fps browse wait --until
+free`. If the page names a refusal or a rate limit, the answer is the site's API
+or an account, not a new user agent. `browse evade` is the exception for a
+`403`/`429`: it keeps the device and moves only the exit. Do not retry a wall with a different
+persona -- that is the failure mode this project exists to avoid.
+
+Buying twice from the same shop means two different shoppers: `fps browse swap`
+closes the session with the profile deleted, moves to a persona no other session
+holds, claims it a fresh exit IP from the route pool, and reopens the URL. Use
+`--persona NAME` only to pin the move, `--keep-route` for a shop that pins the
+session to its first IP. `wipe` alone keeps the device and the IP and drops
+cookies and storage, which is what a second cart on the same site needs.
+
+The route pool is what makes the IP rotate with the device: `fps pool add URL...`
+probes provider URLs (dead ones are not issued; credentials live only in
+`~/.fp-spoof/proxies.txt`, mode 0600). Without a free route `swap` says
+`route_warning` and keeps the old IP instead of leaking to the host's address.
+Verify with `fps egress NAME --browser SESSION`: it reads the page-visible IP
+through the live browser and lists ICE candidates (`leaks` names a LAN address
+or an exit that is not the route's).
+
+Sessions survive on their own once `fps autostart install` is in place (a login
+job runs `fps browse supervise --wait`, reopening a dead browser on its profile
+and URL). Check it with `fps autostart status` before blaming the network.
 
 ## Pick the path before you pick a verb
 
 | The job | The verb | What comes back |
 | --- | --- | --- |
 | Read a page | `fps agent URL` | status, body, `robots.txt` compliance, `blocked` |
+| Read past an address block | `fps agent --persona NAME --render --evade URL` | retries 403/429 on the next route |
 | Read a page that builds itself with script | `fps agent --persona NAME --render URL` | the rendered HTML, title, final URL |
 | Do something on a site | `fps browse ...` | a real browser that keeps its profile between commands |
 | Prove the identity is intact | `fps verify` or the eval below | check by check, with the rule names |

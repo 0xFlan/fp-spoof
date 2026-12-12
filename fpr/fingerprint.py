@@ -17,13 +17,31 @@ import json
 import math
 import random
 from collections import Counter
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from fpr import catalog, geo as geodata
 from fpr.device_memory import legal as memory_legal
 
 FREE = ("zOne", "zTwo", "zThree", "zFour")
 QUASI = ("deviceMemory", "hardwareConcurrency", "pixelRatio", "screenX", "screenY")
+
+
+def _screen_pool(
+    platform: str, avoid: Optional[Set[Tuple[int, int, float]]] = None
+) -> List[Tuple[int, int, float]]:
+    """Screens worth drawing for a platform.
+
+    A small platform pool (Linux has four) can hand back the same tuple twice in
+    a row, and two profiles that report one screen are one device to a collector.
+    When a caller says which screens this run already used, draw from the rest
+    and only fall back to the whole list once the pool is spent.
+    """
+    screens = [tuple(s) for s in catalog.screens_for(platform)]
+    if avoid:
+        left = [s for s in screens if (int(s[0]), int(s[1]), float(s[2])) not in avoid]
+        if left:
+            return left  # type: ignore[return-value]
+    return screens  # type: ignore[return-value]
 
 
 def getplat(p: Dict[str, Any]) -> str:
@@ -143,6 +161,7 @@ def gen(
     browser: str = "chrome",
     platform: str = "windows",
     version: Optional[str] = None,
+    avoid_screens: Optional[Set[Tuple[int, int, float]]] = None,
 ) -> Dict[str, Any]:
     """Build one coherent persona.
 
@@ -162,7 +181,9 @@ def gen(
     version = version or rng.choice(spec["versions"])
     ua = spec["ua"][platform].format(version=version)
 
-    width, height, dpr = rng.choice(catalog.screens_for(platform))
+    width, height, dpr = rng.choice(
+        _screen_pool(platform, avoid_screens)
+    )
     width, height = int(width), int(height)
 
     architecture = os_spec["architecture"]

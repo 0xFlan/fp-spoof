@@ -1,7 +1,7 @@
 # Facet
 
 **Product name:** Facet. The repository and Python distribution remain
-`fp-spoof`, and the 0.4.0 CLI remains `fps`; the competitive and naming decision
+`fp-spoof`, and the 0.4.1 CLI remains `fps`; the competitive and naming decision
 is in [`docs/COMPETITIVE-COUNCIL.md`](docs/COMPETITIVE-COUNCIL.md).
 
 Facet makes one browser look like many different devices. It creates
@@ -14,7 +14,7 @@ personas in a local database and applies one in three shapes:
 - with `fps browse`, which keeps a persona browser alive for an AI agent to
   drive one command at a time, and `fps agent` for fetching and rendering pages.
 
-**Release:** 0.4.0
+**Release:** 0.4.1
 
 The generator and extension package no telemetry and make no network calls of
 their own. `fps egress` is an opt-in request to a third-party IP service,
@@ -127,9 +127,9 @@ be writable.
 From the directory containing the artifact:
 
 ```bash
-python -m pip install fp_spoof-0.4.0-py3-none-any.whl
+python -m pip install fp_spoof-0.4.1-py3-none-any.whl
 # or
-python -m pip install fp_spoof-0.4.0.tar.gz
+python -m pip install fp_spoof-0.4.1.tar.gz
 ```
 
 Both artifacts include the runtime assets. The source tree is not needed after
@@ -151,7 +151,7 @@ validated for store submission with:
 
 ```bash
 python tools/store_check.py extension
-python tools/store_check.py dist/fp-spoof-extension-0.4.0.zip
+python tools/store_check.py dist/fp-spoof-extension-0.4.1.zip
 ```
 
 The submission copy, privacy policy, permission justifications, screenshot,
@@ -372,9 +372,32 @@ The public address a site sees comes from the route: the persona's proxy, or the
 operating system route, including an OS-level VPN. Choose it in **Location &
 network**, or from the CLI with `fps proxy NAME --url ...`. For a SOCKS5 provider
 with credentials, `fps relay NAME` keeps the authenticated loopback relay up
-while the extension uses it. The advanced page shows the observed address next
-to the WebRTC policy, and `fps egress NAME` compares that address and city with
-the persona's place.
+while the extension uses it.
+
+A stable exit joins visits even when the browser identity changed, so the tool
+keeps a **route pool** and gives each persona its own exit. Paste provider URLs
+(one per line) into `~/.fp-spoof/proxies.txt`, or `fps pool add URL...`, which
+probes each one first and drops dead entries. `fps gen` and `fps browse open
+--fresh` claim a free route automatically, preferring the persona's country and
+never one another persona holds. When a site refused the address, `fps browse
+evade` moves the exit alone; `fps browse swap` moves the exit with the
+device; `--keep-route` stays on the old IP for destinations that pin sessions to
+it. A route URL carries provider credentials, so the file is owner-only (`0600`)
+and the pool cache (`proxies.json`) holds only the exit IP it was probed at.
+
+Routes are proxies, not VPNs: a VPN reroutes the whole OS and is left to the
+System / VPN route. For a proxied route the launcher also forces DNS through the
+proxy (`--host-resolver-rules=MAP * ~NOTFOUND` plus `--dns-prefetch-disable`),
+with the proxy host and `stun.l.google.com` excluded because they cannot be
+resolved through the proxy; SOCKS4, which carries no names, and a route marked
+`dns: system` opt out.
+
+`fps egress NAME` fetches the address *through* the route; `fps egress NAME
+--browser SESSION` asks the running browser instead and collects ICE candidates,
+which is the evidence that the page really exits there and no LAN address rides
+along. Both compare against the address recorded when the route was probed
+(`match`, `changed`, `dead`, `unverified`, `direct`) and exit non-zero on a
+mismatch.
 
 ### 5.7 What the System / VPN route means
 
@@ -555,6 +578,8 @@ There were no skips.
 | SOCKS5 egress and authenticated relay | `pytest tests/test_socks.py` | **3 passed** |
 | Loopback SOCKS relay | `pytest tests/test_socks_relay.py` | **2 passed** |
 | Tunnel detection and egress | `pytest tests/test_vpn_egress.py` | **8 passed** |
+| Route pool claiming | `pytest tests/test_proxypool.py` | **13 passed** |
+| Route measurement and ICE leaks | `pytest tests/test_egress_route.py` | **13 passed** |
 | Chrome / Windows persona | `fps verify --browser chrome --platform windows` | **31/31** |
 | Edge / Linux persona | `fps verify --browser edge --platform linux` | **31/31** |
 | Brave extension, windows persona | `FPSPOOF_CHROME=… fps verify --extension --name chrome-windows-0000` | **30/30** |
@@ -704,6 +729,8 @@ headful by default, with the persona applied before the first navigation:
 
 ```bash
 fps browse open --persona chrome-mac-0000 --url https://example.com
+fps browse open --fresh --browser chrome --platform mac --url https://example.com
+                             # draw, score and store a persona in the same command
 fps browse snapshot          # text, elements and refs, plus any block it met
 fps browse find "sign in"    # refs whose label, value or href contains the text
 fps browse click e4
@@ -716,8 +743,16 @@ fps browse watch           # block until the keeper holds the persona; exits 1 i
 fps browse supervise       # replace keepers that die or wedge, and reopen a dead browser
                            #   a reopen's `previous` warning is in its events and summary
 fps browse endings         # the last endings this session recorded, and how many cost writes
+fps browse solve           # click a widget's own checkbox or hold its slider; with
+                           #   FPS_CAPTCHA_KEY an image grid goes to a service
+fps browse wipe            # drop cookies, storage, service workers and cache per origin
+fps browse evade           # a 403/429: same device and jar, another exit, retry the page
+fps browse stream          # list the page's m3u8/mpd/mp4 requests
+                           #   --play starts the first in mpv/ffplay/vlc via the route
+fps browse swap            # throw the profile away, move to an unused device, reopen
 fps browse close           # close the browser; it writes its profile on the way out
                            #   --timeout SECONDS waits that long before any signal
+fps autostart install      # keep the supervisor at login (launchd / user systemd)
 ```
 
 Chrome and one small keeper process stay running: nothing listens beyond
@@ -768,9 +803,10 @@ restored. Commands then attach
 and act without applying a second copy, because Chrome allows one locale
 override at a time. A challenge page
 comes back named with the vendor that served it and what the honest next move
-is -- the window is visible, so a person clears it and
-`fps browse wait --until free` carries on. Nothing here claims to solve a
-CAPTCHA, because no vendor documents what a solver would have to satisfy.
+is -- `fps browse solve` clicks the widget's checkbox with a real pointer, holds
+a PerimeterX or DataDome slider, and calls a solving service for an image grid
+when a key is present. `fps browse wait --until free` remains for the ones a
+person clears by hand.
 
 A session sizes its window to the persona's screen, so the viewport it emulates
 fits the window a page can measure. Whether that held is one call away:
@@ -828,11 +864,16 @@ standing plan and done criteria are in [`docs/MISSION.md`](docs/MISSION.md).
 | `fps proxy NAME --direct` | Ignore the system proxy. |
 | `fps proxy NAME --host H --port P` | Set the proxy field by field. |
 | `fps proxy NAME --clear` | Remove the proxy. |
+| `fps pool add URL...` | Add provider URLs to the route pool; each is probed and dead ones stay out. |
+| `fps pool list` / `check` | Show the pool with holders, or probe every entry again. |
+| `fps pool assign NAME...\|--all` | Claim a free route for stored personas. |
+| `fps pool remove URL` / `clear` | Drop entries. |
+| `fps pool clear-blocks` | Forget the per-host 30-minute route cooldowns. |
+| `fps egress NAME` | Compare the observed public IP and city with the persona; `--browser SESSION` reads the live page and ICE candidates, `--direct` measures the host. |
 | `fps vpn` | Show what local VPN clients and tunnel interfaces report. |
 | `fps vpn --sync` | Write that view to `extension/data/vpn.json` for the unpacked UI. This local-only file contains machine-specific interface names, is ignored by git, and is excluded from release packages. |
-| `fps egress NAME` | Compare the observed public IP and city with the persona. |
-| `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. `--persona NAME` sends a stored persona's headers and proxy route; `--render` runs the page in a real browser carrying that persona. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
-| `fps browse ...` | Drive a persona browser as an agent: `open`, `go`, `snapshot`, `find`, `click`, `type`, `select`, `back`, `key`, `scroll`, `read`, `eval`, `shot`, `wait`, `close`. The browser stays up between commands; each command attaches, acts and exits. A block page is reported with the vendor that served it, never retried. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps agent URL...` | Fetch URLs with an automated client: declared user agent, `robots.txt`, per-host spacing, `Retry-After` backoff, `ETag` revalidation, and block detection. `--persona NAME` sends a stored persona's headers and proxy route; `--render` runs the page in a real browser carrying that persona, and `--evade` retries a 403/429 on the next free route. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
+| `fps browse ...` | Drive a persona browser as an agent: `open`, `go`, `snapshot`, `find`, `click`, `type`, `select`, `back`, `key`, `scroll`, `read`, `eval`, `shot`, `wait`, `close`. The browser stays up between commands; each command attaches, acts and exits. A block page is reported with the vendor that served it; `go --evade` (`evade`) moves a 403/429 to another exit instead of retrying the same one. Details in [`docs/agent-browsing.md`](docs/agent-browsing.md). |
 | `fps verify --extension --name NAME` | Load the extension and check that persona. |
 | `fps diff A B` | Compare two personas field by field. |
 | `fps extension` | Print the extension path. Add `--sync` to refresh personas. |
@@ -901,6 +942,34 @@ fps proxy chrome-windows-0000 --clear    # remove our proxy
 The editor offers the same three routes and a **Provider URL** field. Paste
 `scheme://user:pass@host:1080`, and it fills the fields. The popup's short form
 also has a scheme selector: `http`, `https`, `socks4`, or `socks5`.
+
+To rotate exits instead of wiring one persona by hand, fill the pool:
+
+```bash
+fps pool add 'http://user:pass@a.proxy.example:8080' 'socks5://user:pass@b.proxy.example:1080'
+fps pool list                       # display form, probe state, holder
+fps pool check                      # probe again; a moved IP is `changed`
+fps pool assign --all               # give route-less personas a free exit
+fps pool remove URL                 # drop an entry
+```
+
+`fps pool add` probes before storing: a route that does not answer stays out of
+circulation unless `--keep-dead` keeps it. Claiming prefers a route in the
+persona's country, then any verified one, never an entry another persona holds
+and never the one passed as the old exit. With the pool spent, `swap` keeps the
+old IP and says so rather than dropping to the host's real address.
+
+Verify the route that was actually applied:
+
+```bash
+fps egress NAME                     # fetch through the persona's route
+fps egress NAME --browser SESSION   # read it from the live page, collect ICE
+fps egress NAME --direct            # the host's own address, for comparison
+```
+
+A `route` check proves the provider works; only the `--browser` check proves the
+page exits there and shows whether a private ICE candidate leaks the LAN. Both
+read the exit IP recorded at probe time and report a drift as `changed`.
 
 In the extension, a proxy uses `chrome.proxy.settings` in `fixed_servers` mode.
 With the WebRTC leak guard on, it also sets `webRTCIPHandlingPolicy` to

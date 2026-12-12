@@ -270,7 +270,14 @@ def main() -> int:
                 "(async () => (await chrome.storage.local.get('active')).active === %s)()"
                 % json.dumps(target_name)
             )
-            and popup.eval("document.querySelectorAll('#tune-screen option').length") > 1,
+            and popup.eval("document.querySelectorAll('#tune-screen option').length") > 1
+            # The tunes must already belong to that persona, not the one the
+            # popup opened on; otherwise "change" can pick the value it has.
+            and popup.eval("document.querySelector('#tune-screen').value")
+            == popup.eval("JSON.stringify([%s, %s, %s])" % (
+                popup.capture()["persona"].get("screenX"),
+                popup.capture()["persona"].get("screenY"),
+                popup.capture()["persona"].get("pixelRatio"))),
             15,
         ):
             print("FAIL: popup did not select a persona with a second screen preset")

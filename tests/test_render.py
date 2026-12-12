@@ -86,10 +86,27 @@ class Page:
     def move(self, selector):
         self.scroll_into(selector)
         x, y = self._centre(selector)
+        # A previous test can leave a tooltip or a scrolled sticky header over
+        # the centre point; hover the first point that really hits the element.
+        px, py = (x, y) if self.hits(selector, x, y) else self._inside(selector)
         self.session.cdp.call("Input.dispatchMouseEvent",
-                              {"type": "mouseMoved", "x": x, "y": y,
+                              {"type": "mouseMoved", "x": px, "y": py,
                                "button": "none", "buttons": 0}, session_id=self.sid)
         time.sleep(0.15)
+
+    def hits(self, selector, x, y):
+        return self.eval(
+            "(() => { const el = document.querySelector(%s);"
+            " const hit = document.elementFromPoint(%r, %r);"
+            " return !!el && !!hit && (el === hit || el.contains(hit)); })()"
+            % (json.dumps(selector), x, y))
+
+    def _inside(self, selector):
+        box = self.eval("(() => { const el = document.querySelector(%s);"
+                        " const r = el.getBoundingClientRect();"
+                        " return { x: r.x + 6, y: r.y + 6 }; })()"
+                        % json.dumps(selector))
+        return box["x"], box["y"]
 
     def press(self, selector):
         self.move(selector)
@@ -508,6 +525,12 @@ def test_hover_changes_the_surface_of_every_control(editor):
         resting = _bg(editor, selector)
         editor.move(selector)
         hovered = _bg(editor, selector)
+        for _ in range(10):  # a slow paint must not read as "no state"
+            if hovered != resting:
+                break
+            time.sleep(0.08)
+            editor.move(selector)
+            hovered = _bg(editor, selector)
         editor.park()
         if resting == hovered:
             failing.append("%s (%s) did not change: %s" % (name, selector, resting))

@@ -102,9 +102,10 @@ exists:
   ClientHello by being a browser.
 - `Connection: close` is sent, because each request is one connection.
 - A page that needs JavaScript to have content will look empty. Use `--render`.
-- A challenge page is reported, never solved. `fps agent` stops there, and the
-  answer to a `403` or a CAPTCHA is the site's API, an account, or permission —
-  not another identity.
+- `fps agent` reports a challenge page instead of solving it; the browser path
+  clears a widget with `fps browse solve`. `--evade` retries a `403`/`429` on the
+  next free route before giving up; a challenge needs `--force` on `browse evade`
+  because it can be the browser rather than the address.
 
 ## Why this is the useful part
 
@@ -123,6 +124,8 @@ one real Chrome alive and lets each command attach to it.
 
 ```bash
 fps browse open --persona chrome-mac-0000 --url https://example.com
+fps browse open --fresh --browser chrome --platform mac --url https://example.com
+                           # one call for an agent: draw, score, store, open
 fps browse snapshot        # {url, title, status, text, elements[], frames[], blocked}
 fps browse find "sign in"  # refs whose label, value or href contains the text
 fps browse click e4        # ref from snapshot, or any CSS selector
@@ -135,6 +138,17 @@ fps browse scroll 800
 fps browse eval "document.title"
 fps browse shot page.png
 fps browse wait --until free --timeout 120
+fps browse evade           # 403/429: same device and jar, next free exit, retry the page
+fps browse go URL --evade  # do that inside one navigation
+fps browse stream --play   # list the page's media; start the first through the route
+fps browse solve [--timeout 20] [--no-service]
+                           # click the widget's own checkbox, hold a slider; with
+                           # FPS_CAPTCHA_KEY an image grid goes to a service
+fps browse wipe [--origin https://shop.example]
+                           # drop cookies, storage, service workers and cache
+fps browse swap [--persona NAME] [--blank]
+                           # throw the profile away, move to an unused device,
+                           # reopen the same page: a different shopper in one step
 fps browse state           # sessions that are still running; exits 1 if a keeper is failing
                            # `costing_writes` names profiles whose recent endings lost writes twice
 fps browse endings --session work
@@ -145,11 +159,14 @@ fps browse supervise --for 60  # replace keepers that die or wedge, reopen a dea
                                # a reopen carries the `previous` warning an `open` would give
 fps browse close [--purge] [--timeout 5]
                                # ask Chrome to close, so it writes its profile; signals only if it will not
+fps pool add URL...            # provider URLs, each probed; dead ones stay out
+fps pool assign --all          # give route-less personas a free exit
+fps egress NAME --browser work # what the live page exits from, plus ICE candidates
 ```
 
 | Property | What it does |
 | --- | --- |
-| Process model | Chrome is started detached and outlives the command that started it. Each verb attaches over Chrome's loopback DevTools port, acts, and exits. There is no daemon of ours and nothing to keep compatible. |
+| Process model | Chrome is started detached and outlives the command that started it. Each verb attaches over Chrome's loopback DevTools port, acts, and exits. There is no server of ours and nothing to keep compatible; a login job (see `fps autostart`) may run the supervisor loop, which is a client too. |
 | Persona | Applied before the first navigation and re-applied on every attach, by the same call list the launcher uses. `Page.enable` is sent first: without it `Page.addScriptToEvaluateOnNewDocument` answers with an identifier and installs nothing, which a live session proved by reporting `typeof window.__FPS_PERSONA__` as `undefined` while every command succeeded. CDP emulation belongs to the session that sent it, so a command that skipped this would read the browser's real user agent -- which is exactly how the bug was found. The profile lives under `$FPSPOOF_HOME/sessions/<name>/profile`, so a login survives `close` and the next `open`. |
 | Protocol hygiene | `Runtime.enable` is never sent. The console-preview side effect that once made it a giveaway was removed in V8 in May 2025 (Chrome 137), so it is no longer the tell it was -- but a page can still watch the command arrive, and `Runtime.evaluate` works without it. What remains observable is per-command, not per-transport. |
 | Window | Visible by default. `--headless` exists for automation but is a documented signal, so it is not the default here. |
@@ -157,7 +174,10 @@ fps browse close [--purge] [--timeout 5]
 | Choosing | A native `<select>` opens an operating-system menu that CDP cannot click, so `select` sets the value and fires `input` and `change`, which is what the control itself does. A miss lists the options instead of failing blind. |
 | Finding | `find` matches a query against every interactive element's label, value, href and role, so a step names a ref instead of paging through 300 entries. |
 | History | `back` walks the tab's own history entries through CDP, so it works where a page's own back button does not exist. |
-| Blocks | `snapshot`, `go` and `read` report `blocked` with the vendor that served it (Cloudflare, DataDome, Akamai, PerimeterX, Imperva, hCaptcha, reCAPTCHA) and what the honest next move is. A CAPTCHA widget on a page that otherwise has content is reported as a widget, not as a wall. |
+| Blocks | `snapshot`, `go` and `read` report `blocked` with the vendor that served it (Cloudflare, DataDome, Akamai, PerimeterX, Imperva, hCaptcha, reCAPTCHA) and what the honest next move is. A CAPTCHA widget on a page that otherwise has content is reported as a widget, not as a wall. `evade` (or `go --evade`) moves a 403/429 to another exit instead of retrying the same address, and cools the refused route for that host for 30 minutes. |
+| Clearing a check | `solve` aims a pointer at the checkbox inside the widget's frame (the frame's box is measured, the checkbox found in an isolated world, the click dispatched at page coordinates), presses and holds on PerimeterX and DataDome, and reports `cleared` only when the site's own response token is in the DOM. An image grid needs eyes: with `FPS_CAPTCHA_KEY` and `FPS_CAPTCHA_PROVIDER` (2captcha, capsolver or anticaptcha) the sitekey and URL go to that service and the token is written back. |
+| Forgetting | `wipe` drops cookies, cache, localStorage, IndexedDB, CacheStorage, service workers and trust tokens per origin, then reloads, and reports what survived. It is the answer to "same persona, new shopper". |
+| Media | `stream` reloads the page, watches `Network.responseReceived` and the resource timeline for `m3u8`/`mpd`/`mp4`/`webm`, and lists them. `--play` starts the first playlist in mpv, ffplay or vlc through the session's route and UA, detached with a log, because a live stream outlives a command. |
 | Attaching elsewhere | `open` prints the browser-level `cdp` URL, for a framework that insists on driving the browser itself. The signal is in which CDP commands get sent, not in which transport carries them: a stock Playwright/Puppeteer attach enables the console, injects scripts named with a `//# sourceURL`, and relies on launch flags a person's Chrome never had. The `browse` verbs send navigation, input and emulation only. |
 
 ### Why the window is visible and the profile is kept
@@ -179,11 +199,55 @@ when the same authors added coherence rules, evasion fell by roughly half at a
 97% true-negative rate (<https://dl.acm.org/doi/pdf/10.1145/3730567.3732919>).
 Coherence is the product; more noise is not.
 
+### Buying again without being recognised
+
+A kept profile is right for one shopper and wrong for a second purchase from the
+same shop. `swap` is the one command for that: it closes the session with the
+profile deleted, picks a persona no other live session is using (least-used
+first, same platform), and reopens the page. The user agent, screen, GPU, canvas
+noise, fonts and cookie jar are all new, so the next checkout sees a first-time
+visitor on a machine it has never met. `--blank` opens empty instead of restoring
+the URL; `--keep-profile` keeps the old jar on disk for a later return.
+
+Guard signals are inside the profile: cookies, `localStorage`, IndexedDB,
+CacheStorage, service workers, and Cloudflare's trust tokens. `swap --keep-profile`
+alone does not disturb them, which is why the default is to delete. `wipe` is the
+same forgetting without a new device, useful between two carts on the same site.
+
+The exit address is a join of its own: a new device on the same IP is a smaller
+change than the user agent suggests. `swap` therefore claims a free route for the
+incoming persona and releases the old one. With the pool spent it keeps the old
+IP and returns `route_warning` rather than falling back to the host's address;
+`--keep-route` does that on purpose for a shop that pins a session to its first
+IP, and `--reroute` also replaces a route the incoming persona already carries.
+`fps egress NAME --browser SESSION` fetches the page-visible address through the
+live browser and reports private ICE candidates -- the check that the route was
+actually applied and the LAN did not leak around it. `--no-route` on `open
+--fresh` and `gen` leaves the persona route-less when none should be claimed.
+
+Fingerprints seen by the site are the ones the persona draws. Two sessions on one
+machine cannot share a canvas hash, a WebGL renderer string or a screen, because
+each session has its own persona and each profile its own storage.
+
+### Keeping it running
+
+```bash
+fps autostart install   # a launchd agent (macOS) or user systemd unit (Linux)
+fps autostart status    # installed / running, with the log paths
+fps autostart remove
+```
+
+The job runs `fps browse supervise --wait`, which starts before any session and
+stays up: a session opened later is picked up, a dead browser is reopened on its
+own profile and last URL, and a wedged keeper is replaced around the browser. It
+is installed for the current interpreter and home, so moving the checkout means
+installing again.
+
 ### What it refuses to pretend
 
-- **No CAPTCHA solving.** Vendors do not publish what their challenge scores, so
-  any claim to pass one by fingerprint is unfalsifiable. The session reports the
-  vendor and, when the window is visible, waits for a person.
+- **No claim that a click beats a challenge.** The checkbox is clicked and the
+  token is read back; a widget that stays up is reported as still there. Image
+  grids are only as good as the paid service behind them.
 - **No header-only fixes for a refusal.** A `403` from a bot manager is a
   decision about the route and the account, and re-sending it with another
   persona is the behaviour that gets a range blocked.
